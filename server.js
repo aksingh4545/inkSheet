@@ -11,6 +11,7 @@ const DIST_DIR = path.join(__dirname, 'dist');
 const OPEN_BROWSER = process.argv.includes('--open');
 const APP_WINDOW = process.argv.includes('--app');
 const PREFERRED_PORT = Number(process.env.PORT) || 4173;
+const HOST = process.env.HOST || (process.env.PORT ? '0.0.0.0' : '127.0.0.1');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -225,9 +226,10 @@ function listenOn(port) {
     }
   });
 
-  server.listen(port, '127.0.0.1', () => {
+  server.listen(port, HOST, () => {
     const addr = server.address();
-    const url = `http://127.0.0.1:${addr.port}`;
+    const displayHost = HOST === '0.0.0.0' ? '127.0.0.1' : HOST;
+    const url = `http://${displayHost}:${addr.port}`;
     console.log(`\n  InkSheet website is running at ${url}`);
     console.log(`  Open that URL in your browser. Close this window to stop.\n`);
     if (OPEN_BROWSER) openInBrowser(url);

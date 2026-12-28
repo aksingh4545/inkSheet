@@ -12,6 +12,8 @@ import {
   Feather,
   Pin,
   PinOff,
+  LogIn,
+  LogOut,
 } from 'lucide-react';
 
 const TOOLS = [
@@ -38,7 +40,12 @@ const Toolbar = memo(function Toolbar({
   isVisible = true,
   isPinned = false,
   onTogglePin,
+  user = null,
+  onSignInClick,
+  onSignOutClick,
 }) {
+  const userLabel = user?.displayName || user?.email || '';
+  const userInitial = userLabel ? userLabel[0].toUpperCase() : '';
   return (
     <header
       className={`toolbar ${hasDoc ? 'overlay' : ''} ${hasDoc && !isVisible ? 'hidden' : ''}`}
@@ -144,6 +151,28 @@ const Toolbar = memo(function Toolbar({
               <Download size={15} />
               <span>{isExporting ? 'Saving…' : 'Save PDF'}</span>
             </button>
+            {user ? (
+              <button
+                type="button"
+                className="account-pill"
+                onClick={onSignOutClick}
+                title={`Signed in as ${user.email || userLabel} — click to sign out`}
+                aria-label="Sign out"
+              >
+                <span className="account-avatar">{userInitial}</span>
+                <LogOut size={13} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={onSignInClick}
+                title="Sign in with Firebase account"
+              >
+                <LogIn size={14} />
+                <span>Sign In</span>
+              </button>
+            )}
           </>
         ) : (
           <>
@@ -155,6 +184,28 @@ const Toolbar = memo(function Toolbar({
               <FolderOpen size={15} />
               <span>Open PDF</span>
             </button>
+            {user ? (
+              <button
+                type="button"
+                className="account-pill"
+                onClick={onSignOutClick}
+                title={`Signed in as ${user.email || userLabel} — click to sign out`}
+                aria-label="Sign out"
+              >
+                <span className="account-avatar">{userInitial}</span>
+                <LogOut size={13} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={onSignInClick}
+                title="Sign in with Firebase account"
+              >
+                <LogIn size={14} />
+                <span>Sign In</span>
+              </button>
+            )}
           </>
         )}
       </div>

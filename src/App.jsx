@@ -7,7 +7,9 @@ import Inspector from './components/Inspector.jsx';
 import PageThumbnails from './components/PageThumbnails.jsx';
 import PdfPage from './components/PdfPage.jsx';
 import BottomBar from './components/BottomBar.jsx';
+import AuthModal from './components/AuthModal.jsx';
 import { DEFAULT_FONT_ID } from './fonts.js';
+import { subscribeToAuthChanges, signOutUser } from './firebase.js';
 import { FLOW_MARGIN_X, getAlignedX, getNextFlowY } from './layoutUtils.js';
 import {
   insertBlankPage as insertBlankPageOp,
@@ -124,6 +126,8 @@ export default function App() {
   const hasHydratedRef = useRef(false);
   const saveTimerRef = useRef(null);
   const quotaWarnedRef = useRef(false);
+  const [user, setUser] = useState(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
 
   const pdfInputRef = useRef(null);
   const imageInputRef = useRef(null);
@@ -442,6 +446,38 @@ export default function App() {
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('inksheet:offline-ready', handleOfflineReady);
     };
+  }, [showToast]);
+
+  // Subscribe to Firebase Authentication state (persists across reloads via browserLocalPersistence)
+  useEffect(() => {
+    const unsubscribe = subscribeToAuthChanges((nextUser) => {
+      setUser(nextUser || null);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  const handleOpenAuthModal = useCallback(() => {
+    setAuthModalOpen(true);
+  }, []);
+
+  const handleCloseAuthModal = useCallback(() => {
+    setAuthModalOpen(false);
+  }, []);
+
+  const handleSignedIn = useCallback(
+    (signedInUser) => {
+      showToast(`Signed in as ${signedInUser?.displayName || signedInUser?.email || 'account'}`);
+    },
+    [showToast]
+  );
+
+  const handleSignOut = useCallback(async () => {
+    try {
+      await signOutUser();
+      showToast('Signed out');
+    } catch {
+      showToast('Could not sign out right now');
+    }
   }, [showToast]);
 
   const handleOpenPdfFile = useCallback(async (file) => {
@@ -1317,6 +1353,9 @@ export default function App() {
         isVisible={isTopBarVisible}
         isPinned={toolbarPinned}
         onTogglePin={handleTogglePin}
+        user={user}
+        onSignInClick={handleOpenAuthModal}
+        onSignOutClick={handleSignOut}
       />
 
       {pdfDoc && !isTopBarVisible && (
@@ -1454,6 +1493,12 @@ export default function App() {
           </div>
         </main>
       )}
+
+      <AuthModal
+        isOpen={authModalOpen}
+        onClose={handleCloseAuthModal}
+        onSignedIn={handleSignedIn}
+      />
 
       {!isOnline && (
         <div className="offline-pill" role="status" aria-live="polite">
