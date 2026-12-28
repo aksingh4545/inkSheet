@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { FileUp, FilePlus2 } from 'lucide-react';
 import Toolbar from './components/Toolbar.jsx';
 import Inspector from './components/Inspector.jsx';
 import PageThumbnails from './components/PageThumbnails.jsx';
 import PdfPage from './components/PdfPage.jsx';
 import BottomBar from './components/BottomBar.jsx';
 import AuthModal from './components/AuthModal.jsx';
+import ProjectHub from './components/ProjectHub.jsx';
+import CreateProjectModal from './components/CreateProjectModal.jsx';
 import { DEFAULT_FONT_ID } from './fonts.js';
 import { subscribeToAuthChanges, signOutUser } from './firebase.js';
 import { FLOW_MARGIN_X, getAlignedX, getNextFlowY } from './layoutUtils.js';
@@ -18,10 +19,16 @@ import {
   movePageByOffset as movePageByOffsetOp,
 } from './pageOperations.js';
 import {
-  saveSourcePdf,
-  saveDocumentState,
-  loadSavedDocument,
+  listProjects,
+  createProject,
+  loadProject,
+  saveProjectState,
+  renameProject,
+  deleteProject,
+  makeProjectId,
+  stripPdfExtension,
 } from './persistence.js';
+import { generateProjectPreview } from './previewUtils.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker;
 
@@ -65,6 +72,15 @@ function measureImage(src) {
 }
 
 export default function App() {
+  const [view, setView] = useState('hub'); // 'hub' | 'editor'
+  const [projects, setProjects] = useState([]);
+  const [projectsLoading, setProjectsLoading] = useState(true);
+  const [activeProjectId, setActiveProjectId] = useState(null);
+  const [projectName, setProjectName] = useState('');
+  const [saveStatus, setSaveStatus] = useState('saved'); // 'saved' | 'saving' | 'error'
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [createModalFile, setCreateModalFile] = useState(null);
+
   const [pdfDoc, setPdfDoc] = useState(null);
   const [defaultPageSize, setDefaultPageSize] = useState({ width: 595, height: 842 });
   const sourceBytesRef = useRef(null);
@@ -89,6 +105,12 @@ export default function App() {
     stack: [{ pages: [], elements: {} }],
     index: 0,
   }));
+  const activeProjectIdRef = useRef(null);
+  activeProjectIdRef.current = activeProjectId;
+  const projectNameRef = useRef('');
+  projectNameRef.current = projectName;
+  const fileNameRef = useRef('');
+  fileNameRef.current = fileName;
   const pagesRef = useRef(pages);
   pagesRef.current = pages;
   const elementsRef = useRef(elementsByPage);
@@ -98,6 +120,12 @@ export default function App() {
   const pdfDocRef = useRef(null);
   const currentPageRef = useRef(1);
   currentPageRef.current = currentPage;
+  const zoomRef = useRef(1.1);
+  zoomRef.current = zoom;
+  const scrollTopRef = useRef(0);
+  const pendingRestoreRef = useRef(null); // { scrollTop, currentPage }
+  const defaultPageSizeRef = useRef({ width: 595, height: 842 });
+  defaultPageSizeRef.current = defaultPageSize;
   const topRevealRef = useRef(false);
   topRevealRef.current = topReveal;
   const bottomRevealRef = useRef(false);
@@ -123,13 +151,13 @@ export default function App() {
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
-  const hasHydratedRef = useRef(false);
+  const isHydratingProjectRef = useRef(false);
   const saveTimerRef = useRef(null);
+  const scrollSaveTimerRef = useRef(null);
   const quotaWarnedRef = useRef(false);
   const [user, setUser] = useState(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
-  const pdfInputRef = useRef(null);
   const imageInputRef = useRef(null);
   const replaceImageInputRef = useRef(null);
   const scrollContainerRef = useRef(null);
@@ -250,180 +278,267 @@ export default function App() {
     };
   }, []);
 
-  const loadPdfBytes = useCallback(async (bytes, name, restored = null) => {
-    const copyForStorage = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    const loadingTask = pdfjsLib.getDocument({ data: copyForStorage.slice() });
-    let doc;
+  const refreshProjects = useCallback(async () => {
     try {
-      doc = await loadingTask.promise;
-    } catch (err) {
-      loadingTask.destroy?.();
-      throw err;
+      const items = await listProjects();
+      setProjects(items);
+    } finally {
+      setProjectsLoading(false);
     }
+  }, []);
 
-    const firstPage = await doc.getPage(1);
-    const vp = firstPage.getViewport({ scale: 1 });
-    const prevDoc = pdfDocRef.current;
-    pdfDocRef.current = doc;
-    if (prevDoc && prevDoc !== doc) {
-      prevDoc.destroy?.();
-    }
+  // Load project list on initial startup (runs v1 -> v2 IndexedDB migration automatically)
+  useEffect(() => {
+    refreshProjects();
+  }, [refreshProjects]);
 
-    const initialPages =
-      restored?.pages && restored.pages.length > 0
-        ? restored.pages
-        : Array.from({ length: doc.numPages }, (_, i) => ({
-            id: makeId(),
-            kind: 'source',
-            sourcePageNumber: i + 1,
-            width: vp.width,
-            height: vp.height,
-          }));
-    const initialElements = restored?.elementsByPage || {};
-    const initialPageNum = Math.max(
-      1,
-      Math.min(initialPages.length, restored?.currentPage || 1)
-    );
-    const initialDirty = Boolean(restored?.isDirty);
-    const initialZoom =
-      restored?.zoom ??
-      +Math.max(0.6, Math.min(1.25, (window.innerWidth - 120) / vp.width)).toFixed(2);
+  const persistSnapshot = useCallback(
+    async ({ projectId, updatePreview = false, touchUpdatedAt = true } = {}) => {
+      const id = projectId || activeProjectIdRef.current;
+      if (!id || !pdfDocRef.current) return { ok: false, reason: 'inactive' };
 
-    pageRefs.current = {};
-    pageSizesRef.current = {};
-    setPdfDoc(doc);
-    setDefaultPageSize({ width: vp.width, height: vp.height });
-    sourceBytesRef.current = copyForStorage;
-    setFileName(name);
-    pagesRef.current = initialPages;
-    setPages(initialPages);
-    currentPageRef.current = initialPageNum;
-    setCurrentPage(initialPageNum);
-    setShowSidebar(false);
-    setToolbarPinned(false);
-    setTopReveal(false);
-    setBottomReveal(false);
-    setElementsByPage(initialElements);
-    const initialHistory = {
-      stack: [createHistorySnapshot(initialPages, initialElements)],
-      index: 0,
-    };
-    historyRef.current = initialHistory;
-    setHistoryState(initialHistory);
-    setSelectedId(null);
-    setEditingId(null);
-    setTool('select');
-    isDirtyRef.current = initialDirty;
-    setIsDirty(initialDirty);
-    setZoom(initialZoom);
+      const curPages = pagesRef.current;
+      const curElements = elementsRef.current;
+      const curPage = currentPageRef.current;
+      const curZoom = zoomRef.current;
+      const curScrollTop = scrollContainerRef.current?.scrollTop ?? scrollTopRef.current ?? 0;
+      scrollTopRef.current = curScrollTop;
 
-    // Persist newly opened PDF binary once (separate from lightweight state autosaves)
-    if (!restored) {
-      quotaWarnedRef.current = false;
-      saveSourcePdf(copyForStorage, name).then((res) => {
-        if (!res.ok && res.reason === 'quota' && !quotaWarnedRef.current) {
+      let previewDataUrl = undefined;
+      if (updatePreview && curPages.length > 0) {
+        const firstPage = curPages[0];
+        const firstPageEls = curElements[firstPage.id] || [];
+        const isEmptyBlankFirst =
+          firstPage.sourcePageNumber == null && firstPageEls.length === 0;
+        previewDataUrl = isEmptyBlankFirst
+          ? null
+          : await generateProjectPreview(
+              pdfDocRef.current,
+              firstPage,
+              firstPageEls,
+              defaultPageSizeRef.current
+            );
+      }
+
+      const res = await saveProjectState(id, {
+        name: projectNameRef.current,
+        fileName: fileNameRef.current,
+        pages: curPages,
+        elementsByPage: curElements,
+        currentPage: curPage,
+        zoom: curZoom,
+        scrollTop: curScrollTop,
+        isDirty: isDirtyRef.current,
+        previewDataUrl,
+        touchUpdatedAt,
+      });
+
+      if (res.ok) {
+        setSaveStatus('saved');
+      } else if (res.reason === 'quota') {
+        setSaveStatus('error');
+        if (!quotaWarnedRef.current) {
           quotaWarnedRef.current = true;
           showToast('Local storage full — save PDF to disk');
         }
-      });
-      saveDocumentState({
-        fileName: name,
-        pages: initialPages,
-        elementsByPage: initialElements,
-        currentPage: initialPageNum,
-        zoom: initialZoom,
-        isDirty: initialDirty,
-      });
-    }
-  }, [showToast]);
+      } else if (res.reason !== 'not-found') {
+        setSaveStatus('error');
+      }
+      return res;
+    },
+    [showToast]
+  );
 
-  // Restore last locally saved document from IndexedDB on startup (non-blocking)
-  useEffect(() => {
-    let cancelled = false;
-    loadSavedDocument()
-      .then(async (saved) => {
-        if (cancelled || pdfDocRef.current) return;
-        if (!saved?.sourceBytes) {
-          hasHydratedRef.current = true;
-          return;
-        }
-        try {
-          if (pdfDocRef.current) return;
-          await loadPdfBytes(saved.sourceBytes, saved.fileName, saved);
-          if (!cancelled) {
-            const editCount = Object.values(saved.elementsByPage || {}).reduce(
-              (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
-              0
-            );
-            showToast(
-              editCount > 0
-                ? `Restored ${saved.fileName} (${editCount} edit${editCount === 1 ? '' : 's'})`
-                : `Restored ${saved.fileName}`
-            );
-          }
-        } catch {
-          // Corrupt saved record — start clean without crashing
-        } finally {
-          hasHydratedRef.current = true;
-        }
-      })
-      .catch(() => {
-        hasHydratedRef.current = true;
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [loadPdfBytes, showToast]);
+  const flushCurrentProject = useCallback(
+    async ({ updatePreview = false, touchUpdatedAt = null } = {}) => {
+      const hadPendingSave = saveTimerRef.current != null;
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+      clearTimeout(scrollSaveTimerRef.current);
+      scrollSaveTimerRef.current = null;
+      if (!activeProjectIdRef.current || !pdfDocRef.current || isHydratingProjectRef.current) {
+        return { ok: false, reason: 'inactive' };
+      }
+      const shouldTouch = touchUpdatedAt === null ? hadPendingSave : touchUpdatedAt;
+      return persistSnapshot({ updatePreview, touchUpdatedAt: shouldTouch });
+    },
+    [persistSnapshot]
+  );
 
-  // Debounced autosave of lightweight document state (pages, edits, embedded images, view)
+  const scheduleScrollSave = useCallback(() => {
+    clearTimeout(scrollSaveTimerRef.current);
+    scrollSaveTimerRef.current = setTimeout(() => {
+      scrollSaveTimerRef.current = null;
+      if (!activeProjectIdRef.current || !pdfDocRef.current || isHydratingProjectRef.current) return;
+      persistSnapshot({ updatePreview: false, touchUpdatedAt: false });
+    }, 450);
+  }, [persistSnapshot]);
+
+  const loadPdfBytes = useCallback(
+    async (
+      bytes,
+      { projectId, name, fileName: docFileName, isBlank = false, restored = null, deferHydrationRelease = false }
+    ) => {
+      isHydratingProjectRef.current = true;
+      const copyForStorage = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      const loadingTask = pdfjsLib.getDocument({ data: copyForStorage.slice() });
+      let doc;
+      try {
+        doc = await loadingTask.promise;
+      } catch (err) {
+        isHydratingProjectRef.current = false;
+        loadingTask.destroy?.();
+        throw err;
+      }
+
+      const firstPage = await doc.getPage(1);
+      const vp = firstPage.getViewport({ scale: 1 });
+      const prevDoc = pdfDocRef.current;
+      pdfDocRef.current = doc;
+      if (prevDoc && prevDoc !== doc) {
+        prevDoc.destroy?.();
+      }
+
+      const initialPages =
+        restored?.pages && restored.pages.length > 0
+          ? restored.pages
+          : Array.from({ length: doc.numPages }, (_, i) => ({
+              id: makeId(),
+              kind: isBlank ? 'blank' : 'source',
+              sourcePageNumber: isBlank ? null : i + 1,
+              width: vp.width,
+              height: vp.height,
+            }));
+      const initialElements = restored?.elementsByPage || {};
+      const initialPageNum = Math.max(
+        1,
+        Math.min(initialPages.length, restored?.currentPage || 1)
+      );
+      const initialDirty = Boolean(restored?.isDirty);
+      const initialZoom =
+        restored?.zoom ??
+        +Math.max(0.6, Math.min(1.25, (window.innerWidth - 120) / vp.width)).toFixed(2);
+      const initialScrollTop =
+        typeof restored?.scrollTop === 'number' && restored.scrollTop >= 0
+          ? restored.scrollTop
+          : 0;
+
+      pageRefs.current = {};
+      pageSizesRef.current = {};
+      activeProjectIdRef.current = projectId;
+      setActiveProjectId(projectId);
+      projectNameRef.current = name || stripPdfExtension(docFileName);
+      setProjectName(projectNameRef.current);
+      fileNameRef.current = docFileName || 'document.pdf';
+      setFileName(fileNameRef.current);
+
+      setPdfDoc(doc);
+      defaultPageSizeRef.current = { width: vp.width, height: vp.height };
+      setDefaultPageSize({ width: vp.width, height: vp.height });
+      sourceBytesRef.current = copyForStorage;
+      pagesRef.current = initialPages;
+      setPages(initialPages);
+      currentPageRef.current = initialPageNum;
+      setCurrentPage(initialPageNum);
+      zoomRef.current = initialZoom;
+      setZoom(initialZoom);
+      scrollTopRef.current = initialScrollTop;
+      pendingRestoreRef.current =
+        restored && (initialScrollTop > 0 || initialPageNum > 1)
+          ? { scrollTop: initialScrollTop, currentPage: initialPageNum }
+          : null;
+
+      setShowSidebar(false);
+      setToolbarPinned(false);
+      setTopReveal(false);
+      setBottomReveal(false);
+      elementsRef.current = initialElements;
+      setElementsByPage(initialElements);
+      const initialHistory = {
+        stack: [createHistorySnapshot(initialPages, initialElements)],
+        index: 0,
+      };
+      historyRef.current = initialHistory;
+      setHistoryState(initialHistory);
+      setSelectedId(null);
+      setEditingId(null);
+      setTool('select');
+      isDirtyRef.current = initialDirty;
+      setIsDirty(initialDirty);
+      quotaWarnedRef.current = false;
+      setSaveStatus('saved');
+      setView('editor');
+
+      // Allow autosave effects to settle after React commits the restored state
+      if (!deferHydrationRelease) {
+        requestAnimationFrame(() => {
+          isHydratingProjectRef.current = false;
+        });
+      }
+
+      return { doc, initialPages, pageSize: { width: vp.width, height: vp.height } };
+    },
+    []
+  );
+
+  // Restore exact scroll offset / active page once editor pages mount
   useEffect(() => {
-    if (!pdfDoc || !hasHydratedRef.current) return;
+    if (view !== 'editor' || !pdfDoc || !pages.length) return;
+    const pending = pendingRestoreRef.current;
+    if (!pending) return;
+    pendingRestoreRef.current = null;
+
+    const rafId = requestAnimationFrame(() => {
+      const scroller = scrollContainerRef.current;
+      if (!scroller) return;
+      if (pending.scrollTop > 0) {
+        scroller.scrollTop = pending.scrollTop;
+        scrollTopRef.current = pending.scrollTop;
+      } else if (pending.currentPage > 1) {
+        const desc = pagesRef.current[pending.currentPage - 1];
+        const node = desc ? pageRefs.current[desc.id] : null;
+        if (node) {
+          node.scrollIntoView({ behavior: 'auto', block: 'start' });
+          scrollTopRef.current = scroller.scrollTop;
+        }
+      }
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [view, pdfDoc, pages.length]);
+
+  // Debounced autosave whenever project state changes inside the editor
+  useEffect(() => {
+    if (view !== 'editor' || !pdfDoc || !activeProjectId || isHydratingProjectRef.current) return;
+    setSaveStatus('saving');
     clearTimeout(saveTimerRef.current);
-    const snapshot = {
-      fileName,
-      pages,
-      elementsByPage,
-      currentPage,
-      zoom,
-      isDirty,
-    };
     saveTimerRef.current = setTimeout(() => {
       saveTimerRef.current = null;
-      saveDocumentState(snapshot).then((res) => {
-        if (!res.ok && res.reason === 'quota' && !quotaWarnedRef.current) {
-          quotaWarnedRef.current = true;
-          showToast('Local storage full — save PDF to disk');
-        }
-      });
+      persistSnapshot({ updatePreview: false, touchUpdatedAt: true });
     }, 400);
     return () => clearTimeout(saveTimerRef.current);
-  }, [pdfDoc, fileName, pages, elementsByPage, currentPage, zoom, isDirty, showToast]);
+  }, [view, pdfDoc, activeProjectId, projectName, fileName, pages, elementsByPage, currentPage, zoom, isDirty, persistSnapshot]);
 
   // Flush any pending save right before the tab hides or unloads
   useEffect(() => {
-    const flushSave = () => {
-      if (!pdfDocRef.current || !hasHydratedRef.current) return;
+    const flushOnLeave = () => {
+      if (!activeProjectIdRef.current || !pdfDocRef.current || isHydratingProjectRef.current) return;
+      const hadPendingSave = saveTimerRef.current != null;
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
-      saveDocumentState({
-        fileName,
-        pages: pagesRef.current,
-        elementsByPage: elementsRef.current,
-        currentPage: currentPageRef.current,
-        zoom,
-        isDirty: isDirtyRef.current,
-      });
+      clearTimeout(scrollSaveTimerRef.current);
+      scrollSaveTimerRef.current = null;
+      persistSnapshot({ updatePreview: false, touchUpdatedAt: hadPendingSave });
     };
     const onVisibility = () => {
-      if (document.visibilityState === 'hidden') flushSave();
+      if (document.visibilityState === 'hidden') flushOnLeave();
     };
-    window.addEventListener('pagehide', flushSave);
+    window.addEventListener('pagehide', flushOnLeave);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.removeEventListener('pagehide', flushSave);
+      window.removeEventListener('pagehide', flushOnLeave);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [fileName, zoom]);
+  }, [persistSnapshot]);
 
   // Track online/offline status & announce once Service Worker caches the app
   useEffect(() => {
@@ -480,32 +595,197 @@ export default function App() {
     }
   }, [showToast]);
 
-  const handleOpenPdfFile = useCallback(async (file) => {
-    if (!file) return;
-    if (isDirtyRef.current) {
-      const ok = window.confirm('Open a new PDF? Any unsaved changes on the current PDF will be lost.');
-      if (!ok) return;
-    }
-    try {
-      const buffer = await file.arrayBuffer();
-      await loadPdfBytes(new Uint8Array(buffer), file.name);
-      showToast('Reading mode — move cursor to top edge for tools');
-    } catch {
-      showToast('Could not open that PDF file');
-    }
-  }, [loadPdfBytes, showToast]);
+  const handleOpenCreateModal = useCallback((file = null) => {
+    setCreateModalFile(file || null);
+    setCreateModalOpen(true);
+  }, []);
 
-  const handleNewBlankPdf = useCallback(async () => {
-    if (isDirtyRef.current) {
-      const ok = window.confirm('Start a blank page? Unsaved changes on the current PDF will be lost.');
-      if (!ok) return;
+  const handleCloseCreateModal = useCallback(() => {
+    setCreateModalOpen(false);
+    setCreateModalFile(null);
+  }, []);
+
+  const handleReturnToHub = useCallback(async () => {
+    setEditingId(null);
+    setSelectedId(null);
+    if (activeProjectIdRef.current && pdfDocRef.current) {
+      setSaveStatus('saving');
+      await flushCurrentProject({ updatePreview: true });
     }
-    const { createBlankPdfBytes } = await import('./pdfExport.js');
-    const bytes = await createBlankPdfBytes();
-    await loadPdfBytes(bytes, 'Untitled.pdf');
+    const prevDoc = pdfDocRef.current;
+    pdfDocRef.current = null;
+    if (prevDoc) prevDoc.destroy?.();
+
+    activeProjectIdRef.current = null;
+    setActiveProjectId(null);
+    projectNameRef.current = '';
+    setProjectName('');
+    fileNameRef.current = '';
+    setFileName('');
+    sourceBytesRef.current = null;
+    setPdfDoc(null);
+    pagesRef.current = [];
+    setPages([]);
+    elementsRef.current = {};
+    setElementsByPage({});
+    setShowSidebar(false);
     setToolbarPinned(false);
-    showToast('Blank page — press T to type or move to top edge for tools');
-  }, [loadPdfBytes, showToast]);
+    setTopReveal(false);
+    setBottomReveal(false);
+    setTool('select');
+    isDirtyRef.current = false;
+    setIsDirty(false);
+    setView('hub');
+    refreshProjects();
+  }, [flushCurrentProject, refreshProjects]);
+
+  const handleOpenProject = useCallback(
+    async (projectId) => {
+      if (!projectId) return;
+      if (activeProjectIdRef.current && pdfDocRef.current) {
+        await flushCurrentProject({ updatePreview: true });
+      }
+      try {
+        const saved = await loadProject(projectId);
+        if (!saved?.sourceBytes) {
+          showToast('Could not load that project');
+          await refreshProjects();
+          return;
+        }
+        await loadPdfBytes(saved.sourceBytes, {
+          projectId: saved.id,
+          name: saved.name,
+          fileName: saved.fileName,
+          isBlank: saved.isBlank,
+          restored: saved,
+        });
+        const editCount = Object.values(saved.elementsByPage || {}).reduce(
+          (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+          0
+        );
+        if (editCount > 0) {
+          showToast(
+            `Resumed ${saved.name} · page ${saved.currentPage} (${editCount} edit${editCount === 1 ? '' : 's'})`
+          );
+        } else if (saved.currentPage > 1) {
+          showToast(`Resumed ${saved.name} · page ${saved.currentPage}`);
+        } else {
+          showToast(`Opened ${saved.name}`);
+        }
+      } catch {
+        showToast('Could not open that project');
+      }
+    },
+    [flushCurrentProject, loadPdfBytes, refreshProjects, showToast]
+  );
+
+  const handleCreateProject = useCallback(
+    async ({ name, mode, file }) => {
+      if (activeProjectIdRef.current && pdfDocRef.current) {
+        await flushCurrentProject({ updatePreview: true });
+      }
+
+      const isBlank = mode === 'blank';
+      let bytes;
+      let docFileName;
+      if (isBlank) {
+        const { createBlankPdfBytes } = await import('./pdfExport.js');
+        bytes = await createBlankPdfBytes();
+        docFileName = `${name.replace(/[^a-z0-9-_ ]/gi, '').trim() || 'Untitled'}.pdf`;
+      } else {
+        const buffer = await file.arrayBuffer();
+        bytes = new Uint8Array(buffer);
+        docFileName = file.name || `${name}.pdf`;
+      }
+
+      const projectId = makeProjectId();
+      const loaded = await loadPdfBytes(bytes, {
+        projectId,
+        name,
+        fileName: docFileName,
+        isBlank,
+        restored: null,
+        deferHydrationRelease: true,
+      });
+
+      try {
+        const firstPage = loaded.initialPages[0];
+        const previewDataUrl = isBlank
+          ? null
+          : await generateProjectPreview(loaded.doc, firstPage, [], loaded.pageSize);
+
+        const saved = await createProject({
+          id: projectId,
+          name,
+          fileName: docFileName,
+          sourceBytes: bytes,
+          pages: loaded.initialPages,
+          elementsByPage: {},
+          currentPage: 1,
+          zoom: zoomRef.current,
+          isBlank,
+          previewDataUrl,
+        });
+
+        if (!saved.ok && saved.reason === 'quota') {
+          quotaWarnedRef.current = true;
+          setSaveStatus('error');
+          showToast('Local storage full — save PDF to disk');
+        } else {
+          setSaveStatus('saved');
+          showToast(
+            isBlank
+              ? `Created "${name}" — press T to type or move to top edge for tools`
+              : `Created "${name}" — move cursor to top edge for tools`
+          );
+        }
+      } finally {
+        requestAnimationFrame(() => {
+          isHydratingProjectRef.current = false;
+        });
+      }
+
+      refreshProjects();
+    },
+    [flushCurrentProject, loadPdfBytes, refreshProjects, showToast]
+  );
+
+  const handleRenameProject = useCallback(
+    async (projectId, newName) => {
+      const res = await renameProject(projectId, newName);
+      if (!res.ok) {
+        showToast('Could not rename project');
+        return;
+      }
+      setProjects((prev) =>
+        prev.map((p) => (p.id === projectId ? { ...p, name: res.project.name, updatedAt: res.project.updatedAt } : p))
+      );
+      if (activeProjectIdRef.current === projectId) {
+        projectNameRef.current = res.project.name;
+        setProjectName(res.project.name);
+      }
+      showToast(`Renamed to "${res.project.name}"`);
+    },
+    [showToast]
+  );
+
+  const handleDeleteProject = useCallback(
+    async (project) => {
+      if (!project) return;
+      const ok = window.confirm(
+        `Delete "${project.name}"?\nThis permanently removes the project and all its saved annotations.`
+      );
+      if (!ok) return;
+      const res = await deleteProject(project.id);
+      if (!res.ok) {
+        showToast('Could not delete project');
+        return;
+      }
+      setProjects((prev) => prev.filter((p) => p.id !== project.id));
+      showToast(`Deleted "${project.name}"`);
+    },
+    [showToast]
+  );
 
   // Auto-hide top toolbar and bottom bar while reading; reveal smoothly at screen edges
   useEffect(() => {
@@ -636,6 +916,8 @@ export default function App() {
     };
 
     const onScroll = () => {
+      scrollTopRef.current = scroller.scrollTop;
+      scheduleScrollSave();
       if (rafId == null) {
         rafId = requestAnimationFrame(updateOnScroll);
       }
@@ -646,7 +928,7 @@ export default function App() {
       scroller.removeEventListener('scroll', onScroll);
       if (rafId != null) cancelAnimationFrame(rafId);
     };
-  }, [pageCount]);
+  }, [pageCount, scheduleScrollSave]);
 
   // Ctrl + wheel smooth zooming
   useEffect(() => {
@@ -966,7 +1248,7 @@ export default function App() {
       const blob = new Blob([outBytes], { type: 'application/pdf' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      const base = (fileName || 'document.pdf').replace(/\.pdf$/i, '');
+      const base = (projectNameRef.current || fileName || 'document.pdf').replace(/\.pdf$/i, '');
       a.href = url;
       a.download = `${base}-edited.pdf`;
       document.body.appendChild(a);
@@ -1118,16 +1400,16 @@ export default function App() {
     updateElement,
   ]);
 
-  // Warn before closing with unsaved edits (handled cleanly by Electron will-prevent-unload)
+  // Warn before closing ONLY if auto-save failed (e.g., quota full)
   useEffect(() => {
-    if (!isDirty) return;
+    if (view !== 'editor' || saveStatus !== 'error') return;
     const onBeforeUnload = (e) => {
       e.preventDefault();
       e.returnValue = '';
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [isDirty]);
+  }, [view, saveStatus]);
 
   // Stable UI callbacks so memoized child components avoid unnecessary re-renders
   const handleSelectElement = useCallback((id) => {
@@ -1159,8 +1441,8 @@ export default function App() {
   }, []);
 
   const handleOpenClick = useCallback(() => {
-    pdfInputRef.current?.click();
-  }, []);
+    handleOpenCreateModal(null);
+  }, [handleOpenCreateModal]);
 
   const handleTogglePin = useCallback(() => {
     setToolbarPinned((v) => !v);
@@ -1272,11 +1554,11 @@ export default function App() {
         (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
       );
       if (pdfFile) {
-        handleOpenPdfFile(pdfFile);
+        handleOpenCreateModal(pdfFile);
         return;
       }
       const imgFile = files.find((f) => f.type.startsWith('image/'));
-      if (imgFile && pdfDoc) {
+      if (imgFile && view === 'editor' && pdfDoc) {
         const desc = getCurrentPageDescriptor();
         if (desc) insertImageFile(desc.id, imgFile, null, null, { inFlow: true });
       }
@@ -1286,25 +1568,17 @@ export default function App() {
     }
   };
 
+  const hasDoc = view === 'editor' && !!pdfDoc;
+
   return (
     <div
-      className={`app-shell ${isDraggingFile ? 'dragging-file' : ''} ${pdfDoc && !isTopBarVisible ? 'reading-mode' : ''}`}
+      className={`app-shell ${isDraggingFile ? 'dragging-file' : ''} ${hasDoc && !isTopBarVisible ? 'reading-mode' : ''}`}
       onDragEnter={handleWindowDragEnter}
       onDragOver={handleWindowDragOver}
       onDragLeave={handleWindowDragLeave}
       onDrop={handleWindowDrop}
     >
       {/* Hidden file inputs */}
-      <input
-        ref={pdfInputRef}
-        type="file"
-        accept="application/pdf,.pdf"
-        hidden
-        onChange={(e) => {
-          handleOpenPdfFile(e.target.files?.[0]);
-          e.target.value = '';
-        }}
-      />
       <input
         ref={imageInputRef}
         type="file"
@@ -1336,13 +1610,14 @@ export default function App() {
       />
 
       <Toolbar
+        projectName={projectName}
         fileName={fileName}
-        hasDoc={!!pdfDoc}
+        hasDoc={hasDoc}
         tool={tool}
         onToolChange={handleToolChange}
         onAddImageClick={handleAddImageClick}
         onOpenClick={handleOpenClick}
-        onNewBlank={handleNewBlankPdf}
+        onGoHome={handleReturnToHub}
         onUndo={handleUndo}
         onRedo={handleRedo}
         canUndo={historyState.index > 0}
@@ -1350,6 +1625,7 @@ export default function App() {
         onExport={handleExport}
         isExporting={isExporting}
         editCount={totalEditCount}
+        saveStatus={saveStatus}
         isVisible={isTopBarVisible}
         isPinned={toolbarPinned}
         onTogglePin={handleTogglePin}
@@ -1358,13 +1634,13 @@ export default function App() {
         onSignOutClick={handleSignOut}
       />
 
-      {pdfDoc && !isTopBarVisible && (
+      {hasDoc && !isTopBarVisible && (
         <div className="top-whisper" aria-hidden="true">
           <span />
         </div>
       )}
 
-      {pdfDoc ? (
+      {hasDoc ? (
         <>
           {selectedInfo && (
             <div className="inspector-host">
@@ -1456,43 +1732,22 @@ export default function App() {
           />
         </>
       ) : (
-        <main className="empty-state">
-          <div className="drop-card">
-            <div className="drop-icon">
-              <FileUp size={26} strokeWidth={1.8} />
-            </div>
-            <h1 className="drop-title">Drop a PDF here</h1>
-            <p className="drop-sub">
-              A quiet space to type, paste text in handwriting fonts, and paste images onto any PDF.
-            </p>
-            <div className="drop-actions">
-              <button
-                type="button"
-                className="drop-primary"
-                onClick={() => pdfInputRef.current?.click()}
-              >
-                <FileUp size={16} />
-                Open PDF
-              </button>
-              <button type="button" className="drop-secondary" onClick={handleNewBlankPdf}>
-                <FilePlus2 size={16} />
-                Blank Page
-              </button>
-            </div>
-            <div className="drop-hints">
-              <span>
-                <span className="kbd">Ctrl+V</span> Paste image or text
-              </span>
-              <span>
-                <span className="kbd">T</span> Add text
-              </span>
-              <span>
-                <span className="kbd">Ctrl+S</span> Save
-              </span>
-            </div>
-          </div>
-        </main>
+        <ProjectHub
+          projects={projects}
+          isLoading={projectsLoading}
+          onCreateNew={handleOpenCreateModal}
+          onOpenProject={handleOpenProject}
+          onRenameProject={handleRenameProject}
+          onDeleteProject={handleDeleteProject}
+        />
       )}
+
+      <CreateProjectModal
+        isOpen={createModalOpen}
+        initialFile={createModalFile}
+        onClose={handleCloseCreateModal}
+        onCreate={handleCreateProject}
+      />
 
       <AuthModal
         isOpen={authModalOpen}

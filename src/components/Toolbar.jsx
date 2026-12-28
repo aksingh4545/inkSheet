@@ -8,12 +8,14 @@ import {
   Redo2,
   FolderOpen,
   Download,
-  FilePlus2,
   Feather,
   Pin,
   PinOff,
   LogIn,
   LogOut,
+  LayoutGrid,
+  Check,
+  AlertCircle,
 } from 'lucide-react';
 
 const TOOLS = [
@@ -23,13 +25,14 @@ const TOOLS = [
 ];
 
 const Toolbar = memo(function Toolbar({
+  projectName,
   fileName,
   hasDoc,
   tool,
   onToolChange,
   onAddImageClick,
   onOpenClick,
-  onNewBlank,
+  onGoHome,
   onUndo,
   onRedo,
   canUndo,
@@ -37,6 +40,7 @@ const Toolbar = memo(function Toolbar({
   onExport,
   isExporting,
   editCount,
+  saveStatus = 'saved',
   isVisible = true,
   isPinned = false,
   onTogglePin,
@@ -46,28 +50,65 @@ const Toolbar = memo(function Toolbar({
 }) {
   const userLabel = user?.displayName || user?.email || '';
   const userInitial = userLabel ? userLabel[0].toUpperCase() : '';
+  const displayName = projectName || fileName || 'Untitled';
+
   return (
     <header
       className={`toolbar ${hasDoc ? 'overlay' : ''} ${hasDoc && !isVisible ? 'hidden' : ''}`}
     >
       <div className="toolbar-left">
-        <div className="brand" title="InkSheet PDF Editor">
-          <span className="brand-mark">
-            <Feather size={15} strokeWidth={2.2} />
-          </span>
-          <span className="brand-name">InkSheet</span>
-        </div>
-        {hasDoc && fileName && (
+        {hasDoc ? (
+          <button
+            type="button"
+            className="home-btn"
+            onClick={onGoHome}
+            title="Back to Project Hub"
+            aria-label="Back to Project Hub"
+          >
+            <LayoutGrid size={15} strokeWidth={2.1} />
+            <span>Dashboard</span>
+          </button>
+        ) : (
+          <div className="brand" title="InkSheet PDF Editor">
+            <span className="brand-mark">
+              <Feather size={15} strokeWidth={2.2} />
+            </span>
+            <span className="brand-name">InkSheet</span>
+          </div>
+        )}
+
+        {hasDoc && (
           <>
             <span className="toolbar-sep" />
-            <span className="doc-name" title={fileName}>
-              {fileName}
+            <span className="doc-name" title={fileName ? `${displayName} (${fileName})` : displayName}>
+              {displayName}
             </span>
             {editCount > 0 && (
               <span className="edit-dot" title={`${editCount} item${editCount === 1 ? '' : 's'} added`}>
                 {editCount}
               </span>
             )}
+            <span
+              className={`save-status ${saveStatus}`}
+              title={
+                saveStatus === 'saving'
+                  ? 'Auto-saving changes…'
+                  : saveStatus === 'error'
+                    ? 'Local storage full — export PDF to disk'
+                    : 'All changes auto-saved locally'
+              }
+            >
+              {saveStatus === 'saving' && <span className="save-dot pulse" />}
+              {saveStatus === 'saved' && <Check size={11} strokeWidth={2.6} />}
+              {saveStatus === 'error' && <AlertCircle size={11} strokeWidth={2.4} />}
+              <span>
+                {saveStatus === 'saving'
+                  ? 'Saving…'
+                  : saveStatus === 'error'
+                    ? 'Save failed'
+                    : 'Saved'}
+              </span>
+            </span>
           </>
         )}
       </div>
@@ -136,20 +177,20 @@ const Toolbar = memo(function Toolbar({
               type="button"
               className="ghost-btn"
               onClick={onOpenClick}
-              title="Open another PDF"
+              title="Create a new project from a PDF or blank document"
             >
               <FolderOpen size={15} />
-              <span>Open</span>
+              <span>New</span>
             </button>
             <button
               type="button"
               className="primary-btn"
               onClick={onExport}
               disabled={isExporting}
-              title="Save edited PDF (Ctrl+S)"
+              title="Export edited PDF (Ctrl+S)"
             >
               <Download size={15} />
-              <span>{isExporting ? 'Saving…' : 'Save PDF'}</span>
+              <span>{isExporting ? 'Exporting…' : 'Save PDF'}</span>
             </button>
             {user ? (
               <button
@@ -176,14 +217,6 @@ const Toolbar = memo(function Toolbar({
           </>
         ) : (
           <>
-            <button type="button" className="ghost-btn" onClick={onNewBlank}>
-              <FilePlus2 size={15} />
-              <span>Blank Page</span>
-            </button>
-            <button type="button" className="primary-btn" onClick={onOpenClick}>
-              <FolderOpen size={15} />
-              <span>Open PDF</span>
-            </button>
             {user ? (
               <button
                 type="button"
