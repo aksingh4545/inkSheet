@@ -3,6 +3,13 @@ import { flushSync } from 'react-dom';
 import { Lock } from 'lucide-react';
 import { getFontById } from '../fonts.js';
 import { clampSpace, computeEffectiveLayout } from '../layoutUtils.js';
+import {
+  adjustRunsForTextChange,
+  buildStyledSegments,
+  getBaseTextStyle,
+  handleListEnter,
+  hasInlineRuns,
+} from '../richTextUtils.js';
 
 const MAX_CANVAS_PIXELS = 12_000_000; // Cap per-page backing store (~48MB RGBA) to prevent memory hangs at high zoom
 
@@ -80,32 +87,79 @@ const TextItem = memo(function TextItem({
   onDragStart,
   onResizeStart,
   onAdjustSpace,
+  onTextSelectionChange,
+  typingStyleRef,
+  pendingSelection,
+  onConsumePendingSelection,
 }) {
   const textareaRef = useRef(null);
+  const richLayerRef = useRef(null);
   const fontMeta = getFontById(el.fontId);
   const lineHeight = el.fontSize * (fontMeta.lineHeight || 1.25);
   const [boxHeight, setBoxHeight] = useState(lineHeight + 4);
+  const isLocked = Boolean(el.locked);
+  const useRichLayer = hasInlineRuns(el.runs) && (el.text || '').length > 0;
+  const fontFamilyCss =
+    fontMeta.id === 'my-handwriting'
+      ? `"${fontMeta.family}", "Caveat", sans-serif`
+      : `"${fontMeta.family}", sans-serif`;
 
-  // Auto-fit textarea height cleanly to match content
+  const richSegments = useMemo(() => {
+    if (!useRichLayer) return null;
+    return buildStyledSegments(el.text || '', getBaseTextStyle(el), el.runs);
+  }, [useRichLayer, el.text, el.bold, el.italic, el.color, el.runs]);
+
+  const emitSelection = useCallback(() => {
+    const ta = textareaRef.current;
+    if (!ta || !isEditing) return;
+    onTextSelectionChange?.({
+      elementId: el.id,
+      start: ta.selectionStart ?? 0,
+      end: ta.selectionEnd ?? 0,
+    });
+  }, [el.id, isEditing, onTextSelectionChange]);
+
+  // Auto-fit textarea height cleanly to match both textarea and rich mirror layer
   useEffect(() => {
     const ta = textareaRef.current;
     if (!ta) return;
     ta.style.height = 'auto';
-    const nextH = Math.max(lineHeight + 4, ta.scrollHeight);
+    const richH = richLayerRef.current?.scrollHeight || 0;
+    const nextH = Math.max(lineHeight + 4, ta.scrollHeight, richH);
     ta.style.height = `${nextH}px`;
     setBoxHeight(nextH);
-  }, [el.text, el.fontSize, el.fontId, el.width, el.bold, el.italic, lineHeight]);
+  }, [el.text, el.fontSize, el.fontId, el.width, el.bold, el.italic, el.runs, lineHeight, useRichLayer]);
 
   // Focus when entering edit mode
   useEffect(() => {
-    if (isEditing && textareaRef.current) {
-      textareaRef.current.focus();
-      const len = textareaRef.current.value.length;
-      textareaRef.current.setSelectionRange(len, len);
+    if (isEditing && textareaRef.current && !isLocked) {
+      const ta = textareaRef.current;
+      ta.focus();
+      const len = ta.value.length;
+      ta.setSelectionRange(len, len);
+      onTextSelectionChange?.({ elementId: el.id, start: len, end: len });
     }
-  }, [isEditing]);
+  }, [isEditing, isLocked, el.id, onTextSelectionChange]);
+
+  // Restore selection/caret after toolbar formatting or list toggling
+  useEffect(() => {
+    if (!pendingSelection || pendingSelection.elementId !== el.id) return;
+    const ta = textareaRef.current;
+    if (ta && isEditing) {
+      requestAnimationFrame(() => {
+        ta.focus();
+        const max = ta.value.length;
+        const s = Math.max(0, Math.min(max, pendingSelection.start ?? 0));
+        const e = Math.max(s, Math.min(max, pendingSelection.end ?? s));
+        ta.setSelectionRange(s, e);
+        onTextSelectionChange?.({ elementId: el.id, start: s, end: e });
+      });
+    }
+    onConsumePendingSelection?.(pendingSelection.seq);
+  }, [pendingSelection, el.id, isEditing, onConsumePendingSelection, onTextSelectionChange]);
 
   const handlePaste = (e) => {
+    if (isLocked) return;
     // Allow pasting an image onto the page even if focused inside a text box
     const items = Array.from(e.clipboardData?.items || []);
     const hasText = items.some((it) => it.type === 'text/plain');
@@ -122,15 +176,31 @@ const TextItem = memo(function TextItem({
     const start = ta.selectionStart ?? el.text.length;
     const end = ta.selectionEnd ?? el.text.length;
     const nextText = el.text.slice(0, start) + plain + el.text.slice(end);
-    onUpdate(el.id, { text: nextText });
+    const activeTypingStyle =
+      typingStyleRef?.current?.elementId === el.id ? typingStyleRef.current.style : null;
+    const nextRuns = adjustRunsForTextChange(el.text, nextText, el.runs, activeTypingStyle);
+    const patch = { text: nextText };
+    if (hasInlineRuns(el.runs) || hasInlineRuns(nextRuns)) patch.runs = nextRuns;
+    onUpdate(el.id, patch);
     requestAnimationFrame(() => {
-      ta.selectionStart = ta.selectionEnd = start + plain.length;
+      const nextPos = start + plain.length;
+      ta.selectionStart = ta.selectionEnd = nextPos;
+      onTextSelectionChange?.({ elementId: el.id, start: nextPos, end: nextPos });
     });
+  };
+
+  const sharedTypographyStyle = {
+    fontFamily: fontFamilyCss,
+    fontSize: `${el.fontSize}px`,
+    lineHeight: `${lineHeight}px`,
+    fontWeight: el.bold ? 700 : 400,
+    fontStyle: el.italic ? 'italic' : 'normal',
+    textAlign: el.align || 'left',
   };
 
   return (
     <div
-      className={`canvas-item text-item ${isSelected ? 'selected' : ''} ${isEditing ? 'editing' : ''}`}
+      className={`canvas-item text-item ${isSelected ? 'selected' : ''} ${isEditing && !isLocked ? 'editing' : ''} ${isLocked ? 'locked' : ''}`}
       style={{
         left: el.x * zoom,
         top: effectiveY * zoom,
@@ -138,13 +208,17 @@ const TextItem = memo(function TextItem({
       }}
       onMouseDown={(e) => {
         e.stopPropagation();
-        if (isEditing) return;
+        if (isEditing && !isLocked) return;
         onSelect(el.id);
-        onDragStart(e, el);
+        if (!isLocked) {
+          onDragStart(e, el);
+        }
       }}
       onDoubleClick={(e) => {
         e.stopPropagation();
-        onStartEdit(el.id);
+        if (!isLocked) {
+          onStartEdit(el.id);
+        }
       }}
     >
       <div
@@ -155,16 +229,54 @@ const TextItem = memo(function TextItem({
           transformOrigin: 'top left',
         }}
       >
+        {useRichLayer && richSegments && (
+          <div
+            ref={richLayerRef}
+            className="text-rich-layer"
+            aria-hidden="true"
+            style={sharedTypographyStyle}
+          >
+            {richSegments.map((seg, idx) => (
+              <span
+                key={idx}
+                className={seg.highlight ? 'rich-highlight' : undefined}
+                style={{
+                  fontWeight: seg.bold ? 700 : 400,
+                  fontStyle: seg.italic ? 'italic' : 'normal',
+                  color: seg.color || el.color || '#111111',
+                  backgroundColor: seg.highlight || undefined,
+                }}
+              >
+                {seg.text}
+              </span>
+            ))}
+            {(el.text || '').endsWith('\n') ? '\u200b' : null}
+          </div>
+        )}
         <textarea
           ref={textareaRef}
-          className="pdf-textarea"
+          className={`pdf-textarea ${useRichLayer ? 'has-rich-layer' : ''}`}
           value={el.text}
-          readOnly={!isEditing}
+          readOnly={!isEditing || isLocked}
           placeholder="Type or paste text…"
           rows={1}
           spellCheck={false}
-          onChange={(e) => onUpdate(el.id, { text: e.target.value })}
+          onChange={(e) => {
+            if (isLocked) return;
+            const nextText = e.target.value;
+            const activeTypingStyle =
+              typingStyleRef?.current?.elementId === el.id ? typingStyleRef.current.style : null;
+            const nextRuns = adjustRunsForTextChange(el.text, nextText, el.runs, activeTypingStyle);
+            const patch = { text: nextText };
+            if (hasInlineRuns(el.runs) || hasInlineRuns(nextRuns)) patch.runs = nextRuns;
+            onUpdate(el.id, patch);
+            emitSelection();
+          }}
           onPaste={handlePaste}
+          onSelect={emitSelection}
+          onKeyUp={emitSelection}
+          onMouseUp={emitSelection}
+          onFocus={emitSelection}
           onBlur={() => {
             if (isEditing) {
               onStopEdit();
@@ -176,20 +288,40 @@ const TextItem = memo(function TextItem({
               e.stopPropagation();
               onStopEdit();
               onCommitHistory();
+              return;
+            }
+            if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && isEditing && !isLocked) {
+              const ta = textareaRef.current;
+              if (!ta) return;
+              const listResult = handleListEnter(
+                el.text,
+                el.runs,
+                ta.selectionStart,
+                ta.selectionEnd
+              );
+              if (listResult) {
+                e.preventDefault();
+                const patch = { text: listResult.text };
+                if (hasInlineRuns(el.runs) || hasInlineRuns(listResult.runs)) {
+                  patch.runs = listResult.runs;
+                }
+                onUpdate(el.id, patch);
+                requestAnimationFrame(() => {
+                  ta.selectionStart = ta.selectionEnd = listResult.caret;
+                  onTextSelectionChange?.({
+                    elementId: el.id,
+                    start: listResult.caret,
+                    end: listResult.caret,
+                  });
+                });
+              }
             }
           }}
           style={{
-            fontFamily:
-              fontMeta.id === 'my-handwriting'
-                ? `"${fontMeta.family}", "Caveat", sans-serif`
-                : `"${fontMeta.family}", sans-serif`,
-            fontSize: `${el.fontSize}px`,
-            lineHeight: `${lineHeight}px`,
-            fontWeight: el.bold ? 700 : 400,
-            fontStyle: el.italic ? 'italic' : 'normal',
-            color: el.color || '#111111',
-            textAlign: el.align || 'left',
-            pointerEvents: isEditing ? 'auto' : 'none',
+            ...sharedTypographyStyle,
+            color: useRichLayer ? 'transparent' : (el.color || '#111111'),
+            caretColor: el.color || '#111111',
+            pointerEvents: isEditing && !isLocked ? 'auto' : 'none',
           }}
         />
       </div>
@@ -202,7 +334,17 @@ const TextItem = memo(function TextItem({
         }}
       />
 
-      {isSelected && (
+      {isLocked && (
+        <span
+          className="image-lock-badge"
+          aria-label="Locked text block"
+          title="Locked — click Unlock in toolbar to move, edit, resize, or delete"
+        >
+          <Lock size={11} strokeWidth={2.2} />
+        </span>
+      )}
+
+      {isSelected && !isLocked && (
         <>
           <div
             className="resize-handle handle-e"
@@ -255,6 +397,10 @@ const PdfPage = memo(function PdfPage({
   onDropImage,
   onDropComplete,
   onRegisterPageRef,
+  onTextSelectionChange,
+  typingStyleRef,
+  pendingTextSelection,
+  onConsumePendingSelection,
 }) {
   const isBlankPage = sourcePageNumber == null;
   const layout = useMemo(() => computeEffectiveLayout(elements), [elements]);
@@ -825,6 +971,10 @@ const PdfPage = memo(function PdfPage({
               onDragStart={startDrag}
               onResizeStart={startResize}
               onAdjustSpace={handleAdjustSpace}
+              onTextSelectionChange={onTextSelectionChange}
+              typingStyleRef={typingStyleRef}
+              pendingSelection={pendingTextSelection}
+              onConsumePendingSelection={onConsumePendingSelection}
             />
           );
         })}

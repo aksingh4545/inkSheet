@@ -13,6 +13,15 @@ import { DEFAULT_FONT_ID } from './fonts.js';
 import { subscribeToAuthChanges, signOutUser } from './firebase.js';
 import { FLOW_MARGIN_X, getAlignedX, getNextFlowY } from './layoutUtils.js';
 import {
+  applyStyleToRange,
+  clearAllHighlights,
+  getActiveListType,
+  getBaseTextStyle,
+  getSelectionStyleState,
+  toggleInlineStyleOnRange,
+  toggleListOnSelection,
+} from './richTextUtils.js';
+import {
   insertBlankPage as insertBlankPageOp,
   removePage as removePageOp,
   reorderPages as reorderPagesOp,
@@ -98,6 +107,12 @@ export default function App() {
   const [elementsByPage, setElementsByPage] = useState({});
   const [selectedId, setSelectedId] = useState(null);
   const [editingId, setEditingId] = useState(null);
+  const [textSelection, setTextSelection] = useState(null); // { elementId, start, end }
+  const textSelectionRef = useRef(null);
+  const typingStyleRef = useRef(null); // { elementId, style: { bold?, italic?, color?, highlight? } }
+  const [typingStyleTick, setTypingStyleTick] = useState(0);
+  const [pendingTextSelection, setPendingTextSelection] = useState(null);
+  const selectionSeqRef = useRef(0);
   const [isDirty, setIsDirty] = useState(false);
 
   // Unified undo / redo history stack (atomic snapshots of pages + elements, zero drift)
@@ -1103,6 +1118,7 @@ export default function App() {
       x: Math.max(12, Math.min(x, (pageSize?.width || 595) - width)),
       y: Math.max(12, Math.min(y - 8, (pageSize?.height || 842) - 40)),
       width,
+      locked: false,
       spaceBefore: 0,
       spaceAfter: 0,
       ...style,
@@ -1170,8 +1186,8 @@ export default function App() {
         flow,
         align,
         locked: false,
-        spaceBefore: options.inFlow ? 12 : 0,
-        spaceAfter: options.inFlow ? 12 : 0,
+        spaceBefore: 0,
+        spaceAfter: 0,
       });
       if (!options.silent) {
         showToast(options.inFlow ? 'Image placed in flow' : 'Image added');
@@ -1209,7 +1225,8 @@ export default function App() {
       id: makeId(),
       x: element.x + 16,
       y: element.y + 16,
-      ...(element.type === 'image' ? { locked: false } : {}),
+      ...(element.type === 'image' || element.type === 'text' ? { locked: false } : {}),
+      ...(Array.isArray(element.runs) ? { runs: element.runs.map((r) => ({ ...r })) } : {}),
     };
     addElement(pageId, clone, false);
   }, [selectedInfo, addElement]);
@@ -1217,8 +1234,12 @@ export default function App() {
   const handleDeleteSelected = useCallback(() => {
     if (!selectedInfo) return;
     const { pageId, element } = selectedInfo;
-    if (element.type === 'image' && element.locked) {
-      showToast('Image is locked — unlock it first to delete');
+    if (element.locked) {
+      showToast(
+        element.type === 'text'
+          ? 'Text block is locked — unlock it first to delete'
+          : 'Image is locked — unlock it first to delete'
+      );
       return;
     }
     setElementsByPage((prev) => {
@@ -1236,8 +1257,12 @@ export default function App() {
   const handleReorderSelected = useCallback((dir) => {
     if (!selectedInfo) return;
     const { pageId, element, index } = selectedInfo;
-    if (element.type === 'image' && element.locked) {
-      showToast('Image is locked — unlock it first');
+    if (element.locked) {
+      showToast(
+        element.type === 'text'
+          ? 'Text block is locked — unlock it first'
+          : 'Image is locked — unlock it first'
+      );
       return;
     }
     setElementsByPage((prev) => {
@@ -1320,6 +1345,7 @@ export default function App() {
             x: (pageSize.width - width) / 2,
             y: Math.max(60, pageSize.height * 0.3),
             width,
+            locked: false,
             spaceBefore: 0,
             spaceAfter: 0,
             ...style,
@@ -1393,7 +1419,7 @@ export default function App() {
       if (selectedInfo && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
         e.preventDefault();
         const { pageId, element } = selectedInfo;
-        if (element.type === 'image' && element.locked) return;
+        if (element.locked) return;
         const step = e.shiftKey ? 10 : 1;
         const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
         const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
@@ -1430,15 +1456,61 @@ export default function App() {
   const handleSelectElement = useCallback((id) => {
     setSelectedId(id);
     setEditingId((prev) => (prev === id ? prev : null));
+    if (textSelectionRef.current?.elementId !== id) {
+      textSelectionRef.current = null;
+      setTextSelection(null);
+      typingStyleRef.current = null;
+    }
   }, []);
 
   const handleStartEdit = useCallback((id) => {
+    // Prevent entering edit mode on locked text blocks
+    for (const list of Object.values(elementsRef.current)) {
+      const found = list.find((el) => el.id === id);
+      if (found) {
+        if (found.locked) return;
+        break;
+      }
+    }
     setSelectedId(id);
     setEditingId(id);
   }, []);
 
   const handleStopEdit = useCallback(() => {
     setEditingId(null);
+    typingStyleRef.current = null;
+  }, []);
+
+  const handleTextSelectionChange = useCallback((nextSel) => {
+    if (!nextSel) {
+      textSelectionRef.current = null;
+      setTextSelection(null);
+      return;
+    }
+    const prev = textSelectionRef.current;
+    if (
+      prev &&
+      prev.elementId === nextSel.elementId &&
+      prev.start === nextSel.start &&
+      prev.end === nextSel.end
+    ) {
+      return;
+    }
+    textSelectionRef.current = nextSel;
+    setTextSelection(nextSel);
+    // Reset pending typing style when caret moves or selection changes
+    if (
+      prev &&
+      typingStyleRef.current?.elementId === nextSel.elementId &&
+      (prev.start !== nextSel.start || prev.end !== nextSel.end)
+    ) {
+      typingStyleRef.current = null;
+      setTypingStyleTick((t) => t + 1);
+    }
+  }, []);
+
+  const handleConsumePendingSelection = useCallback((seq) => {
+    setPendingTextSelection((prev) => (prev && prev.seq === seq ? null : prev));
   }, []);
 
   const handleDropImage = useCallback(
@@ -1504,19 +1576,204 @@ export default function App() {
           const targetAlign = element.align || 'center';
           nextPatch.align = targetAlign;
           nextPatch.x = getAlignedX(pageSize.width, element.width, targetAlign);
-          if ((element.spaceBefore || 0) === 0 && (element.spaceAfter || 0) === 0) {
-            nextPatch.spaceBefore = 12;
-            nextPatch.spaceAfter = 12;
-          }
         }
         updateElement(pageId, element.id, nextPatch, true);
         return;
+      }
+
+      if (element.type === 'text') {
+        if (Object.prototype.hasOwnProperty.call(patch, 'locked')) {
+          const nextLocked = Boolean(patch.locked);
+          updateElement(pageId, element.id, { locked: nextLocked }, true);
+          if (nextLocked) {
+            setEditingId((prev) => (prev === element.id ? null : prev));
+            typingStyleRef.current = null;
+          }
+          showToast(nextLocked ? 'Text block locked' : 'Text block unlocked');
+          return;
+        }
+        if (element.locked) {
+          return;
+        }
       }
 
       updateElement(pageId, element.id, patch, true);
     },
     [selectedInfo, defaultPageSize, updateElement, showToast]
   );
+
+  // Inline-only text formatting handler (Bold, Italic, Font Color, Highlighter)
+  const handleTextFormat = useCallback(
+    (action) => {
+      if (!selectedInfo || selectedInfo.element.type !== 'text') return;
+      const { pageId, element } = selectedInfo;
+      if (element.locked) {
+        showToast('Text block is locked — unlock it first');
+        return;
+      }
+
+      const sel = textSelectionRef.current;
+      const hasRange =
+        sel && sel.elementId === element.id && sel.end > sel.start && (element.text || '').length > 0;
+      const baseStyle = getBaseTextStyle(element);
+
+      // 1. Active inline selection: style ONLY the highlighted characters [start, end)
+      if (hasRange) {
+        let nextRuns = element.runs || [];
+        if (action.toggle === 'bold' || action.toggle === 'italic') {
+          const res = toggleInlineStyleOnRange(
+            element.text,
+            baseStyle,
+            element.runs,
+            sel.start,
+            sel.end,
+            action.toggle
+          );
+          nextRuns = res.runs;
+        } else {
+          nextRuns = applyStyleToRange(
+            element.text,
+            baseStyle,
+            element.runs,
+            sel.start,
+            sel.end,
+            action
+          );
+        }
+        updateElement(pageId, element.id, { runs: nextRuns }, true);
+        setPendingTextSelection({
+          elementId: element.id,
+          start: sel.start,
+          end: sel.end,
+          seq: ++selectionSeqRef.current,
+        });
+        return;
+      }
+
+      // 2. Actively editing with collapsed caret: set style for next typed characters without altering surrounding text
+      if (editingId === element.id) {
+        const curStyle =
+          typingStyleRef.current?.elementId === element.id
+            ? { ...typingStyleRef.current.style }
+            : (() => {
+                const probe = getSelectionStyleState(
+                  element.text,
+                  baseStyle,
+                  element.runs,
+                  sel?.start ?? 0,
+                  sel?.end ?? 0
+                );
+                return {
+                  bold: probe.bold,
+                  italic: probe.italic,
+                  color: probe.color,
+                  highlight: probe.highlight,
+                };
+              })();
+
+        if (action.toggle === 'bold') curStyle.bold = !curStyle.bold;
+        else if (action.toggle === 'italic') curStyle.italic = !curStyle.italic;
+        else if (action.color) curStyle.color = action.color;
+        else if (Object.prototype.hasOwnProperty.call(action, 'highlight')) {
+          if (action.highlight === null) {
+            curStyle.highlight = null;
+          } else {
+            curStyle.highlight = action.highlight;
+          }
+        }
+        typingStyleRef.current = { elementId: element.id, style: curStyle };
+        setTypingStyleTick((t) => t + 1);
+        return;
+      }
+
+      // 3. Whole block selected (not editing): update default block style or clear all highlights
+      if (Object.prototype.hasOwnProperty.call(action, 'highlight')) {
+        if (action.highlight === null) {
+          const cleared = clearAllHighlights(element.runs, (element.text || '').length);
+          updateElement(pageId, element.id, { runs: cleared }, true);
+          showToast('Highlights cleared');
+        } else {
+          showToast('Double-click and highlight text to apply highlighter');
+        }
+        return;
+      }
+      if (action.toggle === 'bold') {
+        updateElement(pageId, element.id, { bold: !element.bold }, true);
+      } else if (action.toggle === 'italic') {
+        updateElement(pageId, element.id, { italic: !element.italic }, true);
+      } else if (action.color) {
+        updateElement(pageId, element.id, { color: action.color }, true);
+      }
+    },
+    [selectedInfo, editingId, updateElement, showToast]
+  );
+
+  // Numbered (1. 2. 3.) & Bullet (• ) list toggle handler for text blocks
+  const handleToggleList = useCallback(
+    (listType) => {
+      if (!selectedInfo || selectedInfo.element.type !== 'text') return;
+      const { pageId, element } = selectedInfo;
+      if (element.locked) {
+        showToast('Text block is locked — unlock it first');
+        return;
+      }
+
+      const text = element.text || '';
+      const isEditingThis = editingId === element.id;
+      const sel = textSelectionRef.current;
+      const start =
+        isEditingThis && sel?.elementId === element.id ? sel.start : 0;
+      const end =
+        isEditingThis && sel?.elementId === element.id ? sel.end : text.length;
+
+      const res = toggleListOnSelection(text, element.runs, start, end, listType);
+      const patch = { text: res.text };
+      if ((element.runs && element.runs.length > 0) || res.runs.length > 0) {
+        patch.runs = res.runs;
+      }
+      updateElement(pageId, element.id, patch, true);
+
+      if (isEditingThis) {
+        setPendingTextSelection({
+          elementId: element.id,
+          start: res.selectionStart,
+          end: res.selectionEnd,
+          seq: ++selectionSeqRef.current,
+        });
+      }
+    },
+    [selectedInfo, editingId, updateElement, showToast]
+  );
+
+  const activeTextStyle = useMemo(() => {
+    if (!selectedInfo || selectedInfo.element.type !== 'text') return null;
+    const el = selectedInfo.element;
+    if (
+      editingId === el.id &&
+      typingStyleRef.current?.elementId === el.id
+    ) {
+      return {
+        ...typingStyleRef.current.style,
+        hasSelection: false,
+      };
+    }
+    const sel =
+      textSelection && textSelection.elementId === el.id
+        ? textSelection
+        : { start: 0, end: 0 };
+    return getSelectionStyleState(el.text, getBaseTextStyle(el), el.runs, sel.start, sel.end);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedInfo, editingId, textSelection, typingStyleTick]);
+
+  const activeListType = useMemo(() => {
+    if (!selectedInfo || selectedInfo.element.type !== 'text') return null;
+    const el = selectedInfo.element;
+    const sel =
+      editingId === el.id && textSelection && textSelection.elementId === el.id
+        ? textSelection
+        : { start: 0, end: (el.text || '').length };
+    return getActiveListType(el.text, sel.start, sel.end);
+  }, [selectedInfo, editingId, textSelection]);
 
   const handleReplaceImageClick = useCallback(() => {
     replaceImageInputRef.current?.click();
@@ -1671,6 +1928,10 @@ export default function App() {
               <Inspector
                 element={selectedInfo.element}
                 onChange={handleInspectorChange}
+                onTextFormat={handleTextFormat}
+                onToggleList={handleToggleList}
+                activeTextStyle={activeTextStyle}
+                activeListType={activeListType}
                 onDuplicate={handleDuplicateSelected}
                 onDelete={handleDeleteSelected}
                 onReorder={handleReorderSelected}
@@ -1735,6 +1996,10 @@ export default function App() {
                     onDropImage={handleDropImage}
                     onDropComplete={resetDragOverlay}
                     onRegisterPageRef={registerPageRef}
+                    onTextSelectionChange={handleTextSelectionChange}
+                    typingStyleRef={typingStyleRef}
+                    pendingTextSelection={pendingTextSelection}
+                    onConsumePendingSelection={handleConsumePendingSelection}
                   />
                 );
               })}

@@ -2,6 +2,7 @@ import { PDFDocument, rgb, degrees, StandardFonts } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import { getFontById } from './fonts.js';
 import { computeEffectiveLayout } from './layoutUtils.js';
+import { buildStyledSegments, getBaseTextStyle, hasInlineRuns } from './richTextUtils.js';
 
 function hexToRgb(hex) {
   const clean = (hex || '#111111').replace('#', '');
@@ -142,45 +143,172 @@ function wrapText(text, maxWidth, measureFn) {
 }
 
 /**
+ * Splits styled segments into wrapped visual lines while preserving per-run bold/italic/color/highlight.
+ */
+function wrapStyledSegments(segments, maxWidth, measureFn) {
+  const lines = [[]];
+  let lineWidth = 0;
+
+  // Tokenize into newline, whitespace, and word pieces preserving style
+  const tokens = [];
+  for (const seg of segments) {
+    const parts = seg.text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split(/(\n|\s+)/);
+    for (const part of parts) {
+      if (!part) continue;
+      if (part === '\n') {
+        tokens.push({ isNewline: true });
+      } else {
+        tokens.push({
+          text: part,
+          isSpace: /^\s+$/.test(part),
+          bold: seg.bold,
+          italic: seg.italic,
+          color: seg.color,
+          highlight: seg.highlight,
+        });
+      }
+    }
+  }
+
+  const pushToken = (tok) => {
+    const cur = lines[lines.length - 1];
+    const w = measureFn(tok.text, tok);
+    cur.push({ ...tok, width: w });
+    lineWidth += w;
+  };
+
+  for (const tok of tokens) {
+    if (tok.isNewline) {
+      lines.push([]);
+      lineWidth = 0;
+      continue;
+    }
+
+    const tokW = measureFn(tok.text, tok);
+    if (lineWidth + tokW <= maxWidth || lines[lines.length - 1].length === 0) {
+      if (lines[lines.length - 1].length === 0 && tokW > maxWidth && !tok.isSpace) {
+        // Break overly long word character by character
+        let chunk = '';
+        for (const ch of Array.from(tok.text)) {
+          const test = chunk + ch;
+          if (chunk && measureFn(test, tok) > maxWidth) {
+            pushToken({ ...tok, text: chunk });
+            lines.push([]);
+            lineWidth = 0;
+            chunk = ch;
+          } else {
+            chunk = test;
+          }
+        }
+        if (chunk) pushToken({ ...tok, text: chunk });
+      } else {
+        pushToken(tok);
+      }
+    } else if (tok.isSpace) {
+      // Wrap trailing whitespace cleanly onto next line start dropped
+      lines.push([]);
+      lineWidth = 0;
+    } else {
+      // Trim trailing whitespace from previous line
+      const prevLine = lines[lines.length - 1];
+      while (prevLine.length > 0 && prevLine[prevLine.length - 1].isSpace) {
+        lineWidth -= prevLine.pop().width;
+      }
+      lines.push([]);
+      lineWidth = 0;
+      if (tokW > maxWidth) {
+        let chunk = '';
+        for (const ch of Array.from(tok.text)) {
+          const test = chunk + ch;
+          if (chunk && measureFn(test, tok) > maxWidth) {
+            pushToken({ ...tok, text: chunk });
+            lines.push([]);
+            lineWidth = 0;
+            chunk = ch;
+          } else {
+            chunk = test;
+          }
+        }
+        if (chunk) pushToken({ ...tok, text: chunk });
+      } else {
+        pushToken(tok);
+      }
+    }
+  }
+
+  return lines;
+}
+
+/**
  * Renders a text element onto a high-DPI transparent canvas PNG.
- * Used seamlessly for faux-bold/faux-italic or non-Latin/emoji text so export never fails.
+ * Used seamlessly for inline rich runs (bold/italic/color/highlight), faux-bold/faux-italic,
+ * or non-Latin/emoji text so PDF export matches the editor pixel-for-pixel.
  */
 async function rasterizeTextElement(el, fontMeta, scale = 3) {
   const padX = 4;
   const padY = 2;
   const fontSize = el.fontSize || 20;
   const lineHeight = fontSize * (fontMeta.lineHeight || 1.25);
-  const weight = el.bold ? '700' : '400';
-  const style = el.italic ? 'italic' : 'normal';
   const fallbackFamily = fontMeta.id === 'my-handwriting' ? ', "Caveat"' : '';
-  const cssFont = `${style} ${weight} ${fontSize}px "${fontMeta.family}"${fallbackFamily}, sans-serif`;
+  const buildCssFont = (bold, italic) => {
+    const weight = bold ? '700' : '400';
+    const style = italic ? 'italic' : 'normal';
+    return `${style} ${weight} ${fontSize}px "${fontMeta.family}"${fallbackFamily}, sans-serif`;
+  };
 
   const measureCanvas = document.createElement('canvas');
   const mctx = measureCanvas.getContext('2d');
-  mctx.font = cssFont;
+  const measureSeg = (text, seg) => {
+    mctx.font = buildCssFont(seg.bold, seg.italic);
+    return mctx.measureText(text).width;
+  };
 
   const contentWidth = Math.max(20, el.width - padX * 2);
-  const lines = wrapText(el.text || '', contentWidth, (s) => mctx.measureText(s).width);
-  const totalHeight = Math.max(lineHeight, lines.length * lineHeight) + padY * 2;
+  const baseStyle = getBaseTextStyle(el);
+  const segments = buildStyledSegments(el.text || '', baseStyle, el.runs);
+  const styledLines = wrapStyledSegments(segments, contentWidth, measureSeg);
+  const totalHeight = Math.max(lineHeight, styledLines.length * lineHeight) + padY * 2;
 
   const canvas = document.createElement('canvas');
   canvas.width = Math.ceil(el.width * scale);
   canvas.height = Math.ceil(totalHeight * scale);
   const ctx = canvas.getContext('2d');
   ctx.scale(scale, scale);
-  ctx.font = cssFont;
-  ctx.fillStyle = el.color || '#111111';
   ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
 
   const align = el.align || 'left';
-  ctx.textAlign = align;
-  let tx = padX;
-  if (align === 'center') tx = el.width / 2;
-  else if (align === 'right') tx = el.width - padX;
-
   const verticalNudge = (lineHeight - fontSize) * 0.45;
-  lines.forEach((line, idx) => {
-    ctx.fillText(line, tx, padY + idx * lineHeight + verticalNudge);
+  const highlightTopOffset = Math.max(0, (lineHeight - fontSize * 1.15) * 0.35);
+  const highlightH = Math.min(lineHeight, fontSize * 1.18);
+
+  styledLines.forEach((lineTokens, idx) => {
+    if (!lineTokens.length) return;
+    const totalW = lineTokens.reduce((sum, t) => sum + t.width, 0);
+    let startX = padX;
+    if (align === 'center') startX = (el.width - totalW) / 2;
+    else if (align === 'right') startX = el.width - padX - totalW;
+
+    const lineY = padY + idx * lineHeight;
+
+    // Pass 1: Draw semi-transparent highlights behind text
+    let hx = startX;
+    for (const tok of lineTokens) {
+      if (tok.highlight && tok.width > 0) {
+        ctx.fillStyle = tok.highlight;
+        ctx.fillRect(hx, lineY + highlightTopOffset, tok.width, highlightH);
+      }
+      hx += tok.width;
+    }
+
+    // Pass 2: Draw text runs with exact per-span bold/italic/color
+    let tx = startX;
+    for (const tok of lineTokens) {
+      ctx.font = buildCssFont(tok.bold, tok.italic);
+      ctx.fillStyle = tok.color || baseStyle.color;
+      ctx.fillText(tok.text, tx, lineY + verticalNudge);
+      tx += tok.width;
+    }
   });
 
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
@@ -359,11 +487,12 @@ export async function exportEditedPdf(sourceBytes, pagesSpec, elementsByPage) {
         if (!rawText.trim()) continue;
 
         const fontMeta = getFontById(el.fontId);
+        const usesRichRuns = hasInlineRuns(el.runs);
         const { font, isExactStyle } = await getEmbeddedFont(fontMeta, el.bold, el.italic);
 
         let textToDraw = rawText;
-        let canVector = isExactStyle && canFontEncode(font, textToDraw);
-        if (!canVector && isExactStyle) {
+        let canVector = !usesRichRuns && isExactStyle && canFontEncode(font, textToDraw);
+        if (!canVector && !usesRichRuns && isExactStyle) {
           const cleaned = replaceUnsupportedPunctuation(rawText);
           if (canFontEncode(font, cleaned)) {
             textToDraw = cleaned;
@@ -372,7 +501,7 @@ export async function exportEditedPdf(sourceBytes, pagesSpec, elementsByPage) {
         }
 
         if (!canVector) {
-          // Seamless raster fallback so emojis, faux bold/italic, and special scripts always match screen!
+          // Seamless raster path for inline styles (bold/color/highlight), faux styles, or special glyphs
           const { bytes, width, height } = await rasterizeTextElement(el, fontMeta, 3);
           const png = await pdfDoc.embedPng(bytes);
           const pos = visualRectToPdf(el.x, renderY, width, height, cropBox, rotationDeg);

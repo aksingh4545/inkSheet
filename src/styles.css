@@ -731,6 +731,107 @@ button:disabled {
   box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--text);
 }
 
+.swatch.disabled,
+.swatch-custom.disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.swatch:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.swatch:disabled:hover {
+  transform: none;
+}
+
+/* Text Highlighter Dropdown */
+.highlight-dropdown {
+  position: relative;
+  display: inline-flex;
+}
+
+.highlight-trigger {
+  position: relative;
+  flex-direction: column;
+  gap: 0;
+}
+
+.highlight-indicator {
+  position: absolute;
+  bottom: 4px;
+  left: 6px;
+  right: 6px;
+  height: 3px;
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.highlight-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.75);
+  z-index: 65;
+  white-space: nowrap;
+}
+
+.highlight-swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  padding: 0;
+  cursor: pointer;
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+
+.highlight-swatch:hover {
+  transform: scale(1.12);
+}
+
+.highlight-swatch.active {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--text);
+}
+
+.highlight-clear-btn {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-black);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.highlight-clear-btn:hover {
+  background: rgba(216, 110, 110, 0.16);
+  color: var(--danger-hover);
+}
+
+.font-trigger:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.size-input:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .swatch-custom {
   position: relative;
   overflow: hidden;
@@ -1287,6 +1388,9 @@ button:disabled {
 }
 
 .pdf-textarea {
+  position: relative;
+  z-index: 2;
+  box-sizing: border-box;
   display: block;
   width: 100%;
   border: none;
@@ -1296,8 +1400,44 @@ button:disabled {
   background: transparent;
   padding: 2px 4px;
   margin: 0;
+  letter-spacing: 0;
+  overflow-wrap: break-word;
   word-wrap: break-word;
   white-space: pre-wrap;
+}
+
+.pdf-textarea.has-rich-layer {
+  color: transparent;
+}
+
+.pdf-textarea.has-rich-layer::selection {
+  background: rgba(59, 130, 246, 0.28);
+  color: transparent;
+}
+
+.text-rich-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 2px 4px;
+  margin: 0;
+  border: none;
+  letter-spacing: 0;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+  white-space: pre-wrap;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.text-rich-layer .rich-highlight {
+  border-radius: 2px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  padding: 0;
+  margin: 0;
 }
 
 .pdf-textarea::placeholder {
@@ -1312,17 +1452,20 @@ button:disabled {
   pointer-events: none;
 }
 
-.canvas-item.image-item.locked {
+.canvas-item.image-item.locked,
+.canvas-item.text-item.locked {
   cursor: default;
 }
 
-.canvas-item.image-item.locked:hover {
+.canvas-item.image-item.locked:hover,
+.canvas-item.text-item.locked:hover {
   border-color: rgba(180, 120, 20, 0.55);
   border-style: dashed;
 }
 
 .canvas-item.image-item.locked.selected,
-.canvas-item.image-item.in-flow.locked.selected {
+.canvas-item.image-item.in-flow.locked.selected,
+.canvas-item.text-item.locked.selected {
   border-color: rgba(217, 149, 25, 0.85);
   border-style: dashed;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.65);
@@ -1348,7 +1491,9 @@ button:disabled {
 }
 
 .canvas-item.image-item.locked:hover .image-lock-badge,
-.canvas-item.image-item.locked.selected .image-lock-badge {
+.canvas-item.image-item.locked.selected .image-lock-badge,
+.canvas-item.text-item.locked:hover .image-lock-badge,
+.canvas-item.text-item.locked.selected .image-lock-badge {
   opacity: 1;
 }
 

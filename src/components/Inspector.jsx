@@ -19,9 +19,14 @@ import {
   MoveHorizontal,
   Lock,
   Unlock,
+  Highlighter,
+  Ban,
+  List,
+  ListOrdered,
 } from 'lucide-react';
 import { FONTS, FONT_GROUPS, getFontById } from '../fonts.js';
 import { clampSpace } from '../layoutUtils.js';
+import { HIGHLIGHT_COLORS } from '../richTextUtils.js';
 
 function SpacingControlsGroup({ element, onChange, disabled = false }) {
   const before = clampSpace(element.spaceBefore);
@@ -122,34 +127,50 @@ const COVER_COLORS = [
 const Inspector = memo(function Inspector({
   element,
   onChange,
+  onTextFormat,
+  onToggleList,
+  activeTextStyle = null,
+  activeListType = null,
   onDuplicate,
   onDelete,
   onReorder,
   onReplaceImage,
 }) {
   const [fontMenuOpen, setFontMenuOpen] = useState(false);
+  const [highlightMenuOpen, setHighlightMenuOpen] = useState(false);
   const dropdownRef = useRef(null);
+  const highlightRef = useRef(null);
 
   useEffect(() => {
     setFontMenuOpen(false);
+    setHighlightMenuOpen(false);
   }, [element?.id]);
 
   useEffect(() => {
-    if (!fontMenuOpen) return;
+    if (!fontMenuOpen && !highlightMenuOpen) return;
     const handleClickOutside = (e) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
+      if (fontMenuOpen && dropdownRef.current && !dropdownRef.current.contains(e.target)) {
         setFontMenuOpen(false);
+      }
+      if (highlightMenuOpen && highlightRef.current && !highlightRef.current.contains(e.target)) {
+        setHighlightMenuOpen(false);
       }
     };
     window.addEventListener('mousedown', handleClickOutside);
     return () => window.removeEventListener('mousedown', handleClickOutside);
-  }, [fontMenuOpen]);
+  }, [fontMenuOpen, highlightMenuOpen]);
 
   if (!element) return null;
 
   if (element.type === 'text') {
     const activeFont = getFontById(element.fontId);
     const size = Math.round(element.fontSize);
+    const isLocked = Boolean(element.locked);
+    const effBold = activeTextStyle ? activeTextStyle.bold : Boolean(element.bold);
+    const effItalic = activeTextStyle ? activeTextStyle.italic : Boolean(element.italic);
+    const effColor = (activeTextStyle ? activeTextStyle.color : element.color) || '#111111';
+    const effHighlight = activeTextStyle ? activeTextStyle.highlight : null;
+    const keepSelection = (e) => e.preventDefault();
 
     return (
       <div className="inspector" role="toolbar" aria-label="Text formatting">
@@ -157,7 +178,9 @@ const Inspector = memo(function Inspector({
           <button
             type="button"
             className="font-trigger"
+            onMouseDown={keepSelection}
             onClick={() => setFontMenuOpen((v) => !v)}
+            disabled={isLocked}
             title="Choose font"
           >
             <span
@@ -172,7 +195,7 @@ const Inspector = memo(function Inspector({
             <ChevronDown size={14} className={fontMenuOpen ? 'flipped' : ''} />
           </button>
 
-          {fontMenuOpen && (
+          {fontMenuOpen && !isLocked && (
             <div className="font-menu">
               {FONT_GROUPS.map((group) => {
                 const items = FONTS.filter((f) => f.category === group);
@@ -185,6 +208,7 @@ const Inspector = memo(function Inspector({
                         key={font.id}
                         type="button"
                         className={`font-option ${element.fontId === font.id ? 'active' : ''}`}
+                        onMouseDown={keepSelection}
                         onClick={() => {
                           onChange({
                             fontId: font.id,
@@ -224,7 +248,9 @@ const Inspector = memo(function Inspector({
           <button
             type="button"
             className="ins-icon-btn"
+            onMouseDown={keepSelection}
             onClick={() => onChange({ fontSize: Math.max(8, size - 2) })}
+            disabled={isLocked}
             title="Smaller text"
             aria-label="Decrease font size"
           >
@@ -235,6 +261,7 @@ const Inspector = memo(function Inspector({
             min={8}
             max={120}
             value={size}
+            disabled={isLocked}
             onChange={(e) => {
               const v = parseInt(e.target.value, 10);
               if (!Number.isNaN(v)) {
@@ -247,7 +274,9 @@ const Inspector = memo(function Inspector({
           <button
             type="button"
             className="ins-icon-btn"
+            onMouseDown={keepSelection}
             onClick={() => onChange({ fontSize: Math.min(120, size + 2) })}
+            disabled={isLocked}
             title="Larger text"
             aria-label="Increase font size"
           >
@@ -260,19 +289,25 @@ const Inspector = memo(function Inspector({
         <div className="ins-btn-pair">
           <button
             type="button"
-            className={`ins-icon-btn ${element.bold ? 'active' : ''}`}
-            onClick={() => onChange({ bold: !element.bold })}
-            title={activeFont.boldFile ? 'Bold' : 'Bold (faux bold)'}
+            className={`ins-icon-btn ${effBold ? 'active' : ''}`}
+            onMouseDown={keepSelection}
+            onClick={() => (onTextFormat ? onTextFormat({ toggle: 'bold' }) : onChange({ bold: !element.bold }))}
+            disabled={isLocked}
+            title={activeFont.boldFile ? 'Bold (selected text)' : 'Bold (faux bold, selected text)'}
             aria-label="Bold"
+            aria-pressed={effBold}
           >
             <Bold size={14} />
           </button>
           <button
             type="button"
-            className={`ins-icon-btn ${element.italic ? 'active' : ''}`}
-            onClick={() => onChange({ italic: !element.italic })}
-            title={activeFont.italicFile ? 'Italic' : 'Italic (slanted)'}
+            className={`ins-icon-btn ${effItalic ? 'active' : ''}`}
+            onMouseDown={keepSelection}
+            onClick={() => (onTextFormat ? onTextFormat({ toggle: 'italic' }) : onChange({ italic: !element.italic }))}
+            disabled={isLocked}
+            title={activeFont.italicFile ? 'Italic (selected text)' : 'Italic (slanted, selected text)'}
             aria-label="Italic"
+            aria-pressed={effItalic}
           >
             <Italic size={14} />
           </button>
@@ -290,7 +325,9 @@ const Inspector = memo(function Inspector({
               key={value}
               type="button"
               className={`ins-icon-btn ${(element.align || 'left') === value ? 'active' : ''}`}
+              onMouseDown={keepSelection}
               onClick={() => onChange({ align: value })}
+              disabled={isLocked}
               title={label}
               aria-label={label}
             >
@@ -301,34 +338,132 @@ const Inspector = memo(function Inspector({
 
         <span className="ins-sep" />
 
+        <div className="ins-btn-pair" role="group" aria-label="Lists">
+          <button
+            type="button"
+            className={`ins-icon-btn ${activeListType === 'bullet' ? 'active' : ''}`}
+            onMouseDown={keepSelection}
+            onClick={() => onToggleList?.('bullet')}
+            disabled={isLocked}
+            title="Bulleted list"
+            aria-label="Bulleted list"
+            aria-pressed={activeListType === 'bullet'}
+          >
+            <List size={14} />
+          </button>
+          <button
+            type="button"
+            className={`ins-icon-btn ${activeListType === 'number' ? 'active' : ''}`}
+            onMouseDown={keepSelection}
+            onClick={() => onToggleList?.('number')}
+            disabled={isLocked}
+            title="Numbered list (1. 2. 3.)"
+            aria-label="Numbered list"
+            aria-pressed={activeListType === 'number'}
+          >
+            <ListOrdered size={14} />
+          </button>
+        </div>
+
+        <span className="ins-sep" />
+
         <div className="swatch-row">
           {INK_COLORS.map((c) => (
             <button
               key={c.hex}
               type="button"
-              className={`swatch ${element.color?.toLowerCase() === c.hex.toLowerCase() ? 'active' : ''}`}
+              className={`swatch ${effColor.toLowerCase() === c.hex.toLowerCase() ? 'active' : ''}`}
               style={{ backgroundColor: c.hex }}
-              onClick={() => onChange({ color: c.hex })}
-              title={c.label}
+              onMouseDown={keepSelection}
+              onClick={() => (onTextFormat ? onTextFormat({ color: c.hex }) : onChange({ color: c.hex }))}
+              disabled={isLocked}
+              title={`${c.label} (selected text)`}
               aria-label={c.label}
             />
           ))}
-          <label className="swatch swatch-custom" title="Custom color">
+          <label
+            className={`swatch swatch-custom ${isLocked ? 'disabled' : ''}`}
+            title="Custom text color (selected text)"
+          >
             <input
               type="color"
-              value={element.color || '#111111'}
-              onChange={(e) => onChange({ color: e.target.value })}
+              value={effColor}
+              disabled={isLocked}
+              onChange={(e) => (onTextFormat ? onTextFormat({ color: e.target.value }) : onChange({ color: e.target.value }))}
             />
           </label>
         </div>
 
+        <div className="highlight-dropdown" ref={highlightRef}>
+          <button
+            type="button"
+            className={`ins-icon-btn highlight-trigger ${effHighlight ? 'active' : ''}`}
+            onMouseDown={keepSelection}
+            onClick={() => setHighlightMenuOpen((v) => !v)}
+            disabled={isLocked}
+            title="Highlight selected text"
+            aria-label="Highlight selected text"
+            aria-expanded={highlightMenuOpen}
+          >
+            <Highlighter size={14} />
+            <span
+              className="highlight-indicator"
+              style={{ backgroundColor: effHighlight || '#FDE047' }}
+            />
+          </button>
+
+          {highlightMenuOpen && !isLocked && (
+            <div className="highlight-menu" role="group" aria-label="Highlight colors">
+              {HIGHLIGHT_COLORS.map((hl) => (
+                <button
+                  key={hl.id}
+                  type="button"
+                  className={`highlight-swatch ${effHighlight === hl.value ? 'active' : ''}`}
+                  style={{ backgroundColor: hl.swatch }}
+                  onMouseDown={keepSelection}
+                  onClick={() => {
+                    onTextFormat?.({ highlight: hl.value });
+                    setHighlightMenuOpen(false);
+                  }}
+                  title={hl.label}
+                  aria-label={hl.label}
+                />
+              ))}
+              <button
+                type="button"
+                className="highlight-clear-btn"
+                onMouseDown={keepSelection}
+                onClick={() => {
+                  onTextFormat?.({ highlight: null });
+                  setHighlightMenuOpen(false);
+                }}
+                title="Clear highlight"
+                aria-label="Clear highlight"
+              >
+                <Ban size={13} />
+              </button>
+            </div>
+          )}
+        </div>
+
         <span className="ins-sep" />
 
-        <SpacingControlsGroup element={element} onChange={onChange} />
+        <SpacingControlsGroup element={element} onChange={onChange} disabled={isLocked} />
 
         <span className="ins-sep" />
 
         <div className="ins-btn-pair">
+          <button
+            type="button"
+            className={`ins-icon-btn lock-toggle ${isLocked ? 'locked-active' : ''}`}
+            onMouseDown={keepSelection}
+            onClick={() => onChange({ locked: !isLocked })}
+            title={isLocked ? 'Unlock text block (allow move, edit, resize & delete)' : 'Lock text block (prevent move, edit, resize & delete)'}
+            aria-label={isLocked ? 'Unlock text block' : 'Lock text block'}
+            aria-pressed={isLocked}
+          >
+            {isLocked ? <Lock size={14} /> : <Unlock size={14} />}
+          </button>
           <button
             type="button"
             className="ins-icon-btn"
@@ -342,7 +477,8 @@ const Inspector = memo(function Inspector({
             type="button"
             className="ins-icon-btn danger"
             onClick={onDelete}
-            title="Delete (Del)"
+            disabled={isLocked}
+            title={isLocked ? 'Unlock text block to delete' : 'Delete (Del)'}
             aria-label="Delete"
           >
             <Trash2 size={14} />
