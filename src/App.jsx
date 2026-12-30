@@ -1169,6 +1169,7 @@ export default function App() {
         opacity: 1,
         flow,
         align,
+        locked: false,
         spaceBefore: options.inFlow ? 12 : 0,
         spaceAfter: options.inFlow ? 12 : 0,
       });
@@ -1182,6 +1183,10 @@ export default function App() {
 
   const handleReplaceSelectedImage = useCallback(async (file) => {
     if (!selectedInfo || selectedInfo.element.type !== 'image' || !file || !file.type.startsWith('image/')) {
+      return;
+    }
+    if (selectedInfo.element.locked) {
+      showToast('Image is locked — unlock it first');
       return;
     }
     try {
@@ -1204,6 +1209,7 @@ export default function App() {
       id: makeId(),
       x: element.x + 16,
       y: element.y + 16,
+      ...(element.type === 'image' ? { locked: false } : {}),
     };
     addElement(pageId, clone, false);
   }, [selectedInfo, addElement]);
@@ -1211,6 +1217,10 @@ export default function App() {
   const handleDeleteSelected = useCallback(() => {
     if (!selectedInfo) return;
     const { pageId, element } = selectedInfo;
+    if (element.type === 'image' && element.locked) {
+      showToast('Image is locked — unlock it first to delete');
+      return;
+    }
     setElementsByPage((prev) => {
       const next = {
         ...prev,
@@ -1221,11 +1231,15 @@ export default function App() {
     });
     setSelectedId(null);
     setEditingId(null);
-  }, [selectedInfo, pushHistory]);
+  }, [selectedInfo, pushHistory, showToast]);
 
   const handleReorderSelected = useCallback((dir) => {
     if (!selectedInfo) return;
-    const { pageId, index } = selectedInfo;
+    const { pageId, element, index } = selectedInfo;
+    if (element.type === 'image' && element.locked) {
+      showToast('Image is locked — unlock it first');
+      return;
+    }
     setElementsByPage((prev) => {
       const list = [...(prev[pageId] || [])];
       const targetIdx = dir === 'up' ? index + 1 : index - 1;
@@ -1378,8 +1392,9 @@ export default function App() {
       // Arrow keys nudge selected element smoothly
       if (selectedInfo && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
         e.preventDefault();
-        const step = e.shiftKey ? 10 : 1;
         const { pageId, element } = selectedInfo;
+        if (element.type === 'image' && element.locked) return;
+        const step = e.shiftKey ? 10 : 1;
         const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
         const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
         updateElement(pageId, element.id, { x: element.x + dx, y: element.y + dy }, true);
@@ -1464,8 +1479,17 @@ export default function App() {
       const { pageId, element } = selectedInfo;
       const pageSize = pageSizesRef.current[pageId] || defaultPageSize;
 
-      // Support flow alignment & fit-width helpers cleanly for images
+      // Support flow alignment, fit-width & lock helpers cleanly for images
       if (element.type === 'image') {
+        if (Object.prototype.hasOwnProperty.call(patch, 'locked')) {
+          const nextLocked = Boolean(patch.locked);
+          updateElement(pageId, element.id, { locked: nextLocked }, true);
+          showToast(nextLocked ? 'Image locked' : 'Image unlocked');
+          return;
+        }
+        if (element.locked) {
+          return;
+        }
         const nextPatch = { ...patch };
         if (patch.__fitWidth) {
           delete nextPatch.__fitWidth;
@@ -1491,7 +1515,7 @@ export default function App() {
 
       updateElement(pageId, element.id, patch, true);
     },
-    [selectedInfo, defaultPageSize, updateElement]
+    [selectedInfo, defaultPageSize, updateElement, showToast]
   );
 
   const handleReplaceImageClick = useCallback(() => {

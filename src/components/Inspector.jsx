@@ -17,11 +17,13 @@ import {
   ArrowDownToLine,
   ImageUp,
   MoveHorizontal,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import { FONTS, FONT_GROUPS, getFontById } from '../fonts.js';
 import { clampSpace } from '../layoutUtils.js';
 
-function SpacingControlsGroup({ element, onChange }) {
+function SpacingControlsGroup({ element, onChange, disabled = false }) {
   const before = clampSpace(element.spaceBefore);
   const after = clampSpace(element.spaceAfter);
 
@@ -35,7 +37,7 @@ function SpacingControlsGroup({ element, onChange }) {
           type="button"
           className="ins-icon-btn space-btn"
           onClick={() => onChange({ spaceBefore: clampSpace(before - 8) })}
-          disabled={before <= 0}
+          disabled={disabled || before <= 0}
           aria-label="Decrease space before"
           title="Less space before"
         >
@@ -46,6 +48,7 @@ function SpacingControlsGroup({ element, onChange }) {
           min={0}
           max={320}
           value={before}
+          disabled={disabled}
           onChange={(e) => onChange({ spaceBefore: clampSpace(e.target.value) })}
           className="space-input"
           aria-label="Space before in points"
@@ -54,6 +57,7 @@ function SpacingControlsGroup({ element, onChange }) {
           type="button"
           className="ins-icon-btn space-btn"
           onClick={() => onChange({ spaceBefore: clampSpace(before + 8) })}
+          disabled={disabled}
           aria-label="Increase space before"
           title="More space before"
         >
@@ -69,7 +73,7 @@ function SpacingControlsGroup({ element, onChange }) {
           type="button"
           className="ins-icon-btn space-btn"
           onClick={() => onChange({ spaceAfter: clampSpace(after - 8) })}
-          disabled={after <= 0}
+          disabled={disabled || after <= 0}
           aria-label="Decrease space after"
           title="Less space after"
         >
@@ -80,6 +84,7 @@ function SpacingControlsGroup({ element, onChange }) {
           min={0}
           max={320}
           value={after}
+          disabled={disabled}
           onChange={(e) => onChange({ spaceAfter: clampSpace(e.target.value) })}
           className="space-input"
           aria-label="Space after in points"
@@ -88,6 +93,7 @@ function SpacingControlsGroup({ element, onChange }) {
           type="button"
           className="ins-icon-btn space-btn"
           onClick={() => onChange({ spaceAfter: clampSpace(after + 8) })}
+          disabled={disabled}
           aria-label="Increase space after"
           title="More space after"
         >
@@ -349,11 +355,12 @@ const Inspector = memo(function Inspector({
   if (element.type === 'image') {
     const opacityPct = Math.round((element.opacity ?? 1) * 100);
     const isFlow = element.flow === 'flow';
+    const isLocked = Boolean(element.locked);
     return (
       <div className="inspector" role="toolbar" aria-label="Image properties">
         <span className="ins-label">
-          <Layers size={13} />
-          Image
+          {isLocked ? <Lock size={13} /> : <Layers size={13} />}
+          {isLocked ? 'Image (Locked)' : 'Image'}
         </span>
 
         <span className="ins-sep" />
@@ -363,6 +370,7 @@ const Inspector = memo(function Inspector({
             type="button"
             className={`flow-btn ${!isFlow ? 'active' : ''}`}
             onClick={() => onChange({ flow: 'free' })}
+            disabled={isLocked}
             title="Free floating placement anywhere on the page"
           >
             Free
@@ -371,6 +379,7 @@ const Inspector = memo(function Inspector({
             type="button"
             className={`flow-btn ${isFlow ? 'active' : ''}`}
             onClick={() => onChange({ flow: 'flow' })}
+            disabled={isLocked}
             title="Flow mode: snaps horizontally and participates in spacing"
           >
             Flow
@@ -388,6 +397,7 @@ const Inspector = memo(function Inspector({
               type="button"
               className={`ins-icon-btn ${(element.align || 'center') === value ? 'active' : ''}`}
               onClick={() => onChange({ align: value })}
+              disabled={isLocked}
               title={label}
               aria-label={label}
             >
@@ -398,6 +408,7 @@ const Inspector = memo(function Inspector({
             type="button"
             className="ins-icon-btn"
             onClick={() => onChange({ __fitWidth: true })}
+            disabled={isLocked}
             title="Fit to page content width"
             aria-label="Fit image to content width"
           >
@@ -407,6 +418,7 @@ const Inspector = memo(function Inspector({
             type="button"
             className="ins-icon-btn"
             onClick={onReplaceImage}
+            disabled={isLocked}
             title="Replace photo"
             aria-label="Replace photo"
           >
@@ -416,7 +428,7 @@ const Inspector = memo(function Inspector({
 
         <span className="ins-sep" />
 
-        <label className="opacity-control" title="Image opacity (handy for signatures)">
+        <label className={`opacity-control ${isLocked ? 'disabled' : ''}`} title="Image opacity (handy for signatures)">
           <span className="opacity-label">Opacity</span>
           <input
             type="range"
@@ -424,6 +436,7 @@ const Inspector = memo(function Inspector({
             max={100}
             step={5}
             value={opacityPct}
+            disabled={isLocked}
             onChange={(e) => onChange({ opacity: Number(e.target.value) / 100 })}
           />
           <span className="opacity-val">{opacityPct}%</span>
@@ -431,7 +444,7 @@ const Inspector = memo(function Inspector({
 
         <span className="ins-sep" />
 
-        <SpacingControlsGroup element={element} onChange={onChange} />
+        <SpacingControlsGroup element={element} onChange={onChange} disabled={isLocked} />
 
         <span className="ins-sep" />
 
@@ -440,6 +453,7 @@ const Inspector = memo(function Inspector({
             type="button"
             className="ins-icon-btn"
             onClick={() => onReorder('down')}
+            disabled={isLocked}
             title="Send backward"
             aria-label="Send backward"
           >
@@ -449,6 +463,7 @@ const Inspector = memo(function Inspector({
             type="button"
             className="ins-icon-btn"
             onClick={() => onReorder('up')}
+            disabled={isLocked}
             title="Bring forward"
             aria-label="Bring forward"
           >
@@ -459,6 +474,16 @@ const Inspector = memo(function Inspector({
         <span className="ins-sep" />
 
         <div className="ins-btn-pair">
+          <button
+            type="button"
+            className={`ins-icon-btn lock-toggle ${isLocked ? 'locked-active' : ''}`}
+            onClick={() => onChange({ locked: !isLocked })}
+            title={isLocked ? 'Unlock image (allow move, resize & delete)' : 'Lock image (prevent move, resize & delete)'}
+            aria-label={isLocked ? 'Unlock image' : 'Lock image'}
+            aria-pressed={isLocked}
+          >
+            {isLocked ? <Lock size={14} /> : <Unlock size={14} />}
+          </button>
           <button
             type="button"
             className="ins-icon-btn"
@@ -472,7 +497,8 @@ const Inspector = memo(function Inspector({
             type="button"
             className="ins-icon-btn danger"
             onClick={onDelete}
-            title="Delete (Del)"
+            disabled={isLocked}
+            title={isLocked ? 'Unlock image to delete' : 'Delete (Del)'}
             aria-label="Delete"
           >
             <Trash2 size={14} />

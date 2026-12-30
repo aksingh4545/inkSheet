@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { Lock } from 'lucide-react';
 import { getFontById } from '../fonts.js';
 import { clampSpace, computeEffectiveLayout } from '../layoutUtils.js';
 
@@ -424,7 +425,7 @@ const PdfPage = memo(function PdfPage({
 
   // Direct GPU-accelerated drag (zero React re-renders during drag; commits once on mouseup)
   const startDrag = useCallback((e, el) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || el.locked) return;
     const itemEl = e.currentTarget;
     const startX = e.clientX;
     const startY = e.clientY;
@@ -482,7 +483,7 @@ const PdfPage = memo(function PdfPage({
 
   // Direct DOM resize (zero React re-renders per frame; commits once on mouseup)
   const startResize = useCallback((e, el, handle) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || el.locked) return;
     const itemEl = e.currentTarget.parentElement;
     const scaleBox = el.type === 'text' ? itemEl?.querySelector('.text-scale-box') : null;
     const startX = e.clientX;
@@ -615,7 +616,7 @@ const PdfPage = memo(function PdfPage({
 
   const handleAdjustSpace = useCallback((id, key, delta) => {
     const el = elementsRef.current.find((item) => item.id === id);
-    if (!el) return;
+    if (!el || el.locked) return;
     const nextVal = clampSpace((el[key] || 0) + delta);
     onUpdateElementRef.current(pageId, id, { [key]: nextVal }, true);
   }, [pageId]);
@@ -743,11 +744,12 @@ const PdfPage = memo(function PdfPage({
           }
 
           if (el.type === 'image') {
+            const isLocked = Boolean(el.locked);
             return (
               <div
                 key={el.id}
                 data-offset-y={pos.offsetY}
-                className={`canvas-item image-item ${el.flow === 'flow' ? 'in-flow' : ''} ${isSelected ? 'selected' : ''}`}
+                className={`canvas-item image-item ${el.flow === 'flow' ? 'in-flow' : ''} ${isSelected ? 'selected' : ''} ${isLocked ? 'locked' : ''}`}
                 style={{
                   left: el.x * zoom,
                   top: pos.effectiveY * zoom,
@@ -757,7 +759,12 @@ const PdfPage = memo(function PdfPage({
                 onMouseDown={(e) => {
                   e.stopPropagation();
                   onSelectElement(el.id);
-                  startDrag(e, el);
+                  if (!isLocked) {
+                    startDrag(e, el);
+                  }
+                }}
+                onDragStart={(e) => {
+                  if (isLocked) e.preventDefault();
                 }}
               >
                 <img
@@ -767,7 +774,16 @@ const PdfPage = memo(function PdfPage({
                   decoding="async"
                   style={{ opacity: el.opacity ?? 1 }}
                 />
-                {isSelected && (
+                {isLocked && (
+                  <span
+                    className="image-lock-badge"
+                    aria-label="Locked image"
+                    title="Locked — click Unlock in toolbar to move, resize, or delete"
+                  >
+                    <Lock size={11} strokeWidth={2.2} />
+                  </span>
+                )}
+                {isSelected && !isLocked && (
                   <>
                     {['nw', 'ne', 'sw', 'se'].map((h) => (
                       <div
