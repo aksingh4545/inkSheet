@@ -1,4 +1,4 @@
-import { PDFDocument, rgb, degrees, StandardFonts } from 'pdf-lib';
+import { PDFDocument, rgb, degrees, StandardFonts, LineCapStyle } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import { getFontById } from './fonts.js';
 import { computeEffectiveLayout } from './layoutUtils.js';
@@ -479,6 +479,60 @@ export async function exportEditedPdf(sourceBytes, pagesSpec, elementsByPage) {
           rotate: pos.rotate,
           opacity: el.opacity ?? 1,
         });
+        continue;
+      }
+
+      if (el.type === 'drawing') {
+        const pts = Array.isArray(el.points) ? el.points : [];
+        if (pts.length === 0) continue;
+        const vbW = el.viewBoxW || el.width || 1;
+        const vbH = el.viewBoxH || el.height || 1;
+        const sx = vbW > 0 ? (el.width || vbW) / vbW : 1;
+        const sy = vbH > 0 ? (el.height || vbH) / vbH : 1;
+        const strokeScale = (sx + sy) / 2;
+        const color = hexToRgb(el.color || '#111111');
+        const thickness = Math.max(0.5, (el.strokeWidth || 2.5) * strokeScale);
+        const opacity = el.opacity ?? 1;
+
+        if (pts.length === 1) {
+          const pos = visualPointToPdf(
+            el.x + pts[0].x * sx,
+            renderY + pts[0].y * sy,
+            cropBox,
+            rotationDeg
+          );
+          page.drawCircle({
+            x: pos.x,
+            y: pos.y,
+            size: thickness / 2,
+            color,
+            opacity,
+          });
+          continue;
+        }
+
+        for (let k = 0; k < pts.length - 1; k++) {
+          const p1 = visualPointToPdf(
+            el.x + pts[k].x * sx,
+            renderY + pts[k].y * sy,
+            cropBox,
+            rotationDeg
+          );
+          const p2 = visualPointToPdf(
+            el.x + pts[k + 1].x * sx,
+            renderY + pts[k + 1].y * sy,
+            cropBox,
+            rotationDeg
+          );
+          page.drawLine({
+            start: { x: p1.x, y: p1.y },
+            end: { x: p2.x, y: p2.y },
+            thickness,
+            color,
+            opacity,
+            lineCap: LineCapStyle.Round,
+          });
+        }
         continue;
       }
 

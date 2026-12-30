@@ -104,6 +104,11 @@ export default function App() {
   const [bottomReveal, setBottomReveal] = useState(false);
 
   const [tool, setTool] = useState('select');
+  const [penSettings, setPenSettings] = useState({
+    color: '#111111',
+    strokeWidth: 2.5,
+    opacity: 1,
+  });
   const [elementsByPage, setElementsByPage] = useState({});
   const [selectedId, setSelectedId] = useState(null);
   const [editingId, setEditingId] = useState(null);
@@ -1141,6 +1146,23 @@ export default function App() {
     addElement(pageId, el, false);
   }, [addElement]);
 
+  // Stay in Pen mode after lifting mouse so user can write continuously
+  const handleAddDrawing = useCallback((pageId, drawingData) => {
+    const el = {
+      id: makeId(),
+      type: 'drawing',
+      ...drawingData,
+    };
+    setElementsByPage((prev) => {
+      const next = {
+        ...prev,
+        [pageId]: [...(prev[pageId] || []), el],
+      };
+      pushHistory(next, pagesRef.current);
+      return next;
+    });
+  }, [pushHistory]);
+
   const insertImageFile = useCallback(async (pageId, file, dropX, dropY, options = {}) => {
     if (!file || !file.type.startsWith('image/') || !pageId) return;
     try {
@@ -1225,8 +1247,11 @@ export default function App() {
       id: makeId(),
       x: element.x + 16,
       y: element.y + 16,
-      ...(element.type === 'image' || element.type === 'text' ? { locked: false } : {}),
+      ...(element.type === 'image' || element.type === 'text' || element.type === 'drawing'
+        ? { locked: false }
+        : {}),
       ...(Array.isArray(element.runs) ? { runs: element.runs.map((r) => ({ ...r })) } : {}),
+      ...(Array.isArray(element.points) ? { points: element.points.map((p) => ({ ...p })) } : {}),
     };
     addElement(pageId, clone, false);
   }, [selectedInfo, addElement]);
@@ -1411,6 +1436,11 @@ export default function App() {
       if (!mod) {
         if (e.key.toLowerCase() === 'v') setTool('select');
         else if (e.key.toLowerCase() === 't') setTool('text');
+        else if (e.key.toLowerCase() === 'p') {
+          setSelectedId(null);
+          setEditingId(null);
+          setTool('pen');
+        }
         else if (e.key.toLowerCase() === 'c') setTool('cover');
         else if (e.key.toLowerCase() === 'i') imageInputRef.current?.click();
       }
@@ -1521,6 +1551,13 @@ export default function App() {
   const handleToolChange = useCallback((t) => {
     setTool(t);
     setEditingId(null);
+    if (t === 'pen') {
+      setSelectedId(null);
+    }
+  }, []);
+
+  const handlePenSettingsChange = useCallback((patch) => {
+    setPenSettings((prev) => ({ ...prev, ...patch }));
   }, []);
 
   const handleAddImageClick = useCallback(() => {
@@ -1590,6 +1627,18 @@ export default function App() {
             typingStyleRef.current = null;
           }
           showToast(nextLocked ? 'Text block locked' : 'Text block unlocked');
+          return;
+        }
+        if (element.locked) {
+          return;
+        }
+      }
+
+      if (element.type === 'drawing') {
+        if (Object.prototype.hasOwnProperty.call(patch, 'locked')) {
+          const nextLocked = Boolean(patch.locked);
+          updateElement(pageId, element.id, { locked: nextLocked }, true);
+          showToast(nextLocked ? 'Drawing locked' : 'Drawing unlocked');
           return;
         }
         if (element.locked) {
@@ -1731,6 +1780,18 @@ export default function App() {
       if ((element.runs && element.runs.length > 0) || res.runs.length > 0) {
         patch.runs = res.runs;
       }
+      if (element.type === 'drawing') {
+        if (Object.prototype.hasOwnProperty.call(patch, 'locked')) {
+          const nextLocked = Boolean(patch.locked);
+          updateElement(pageId, element.id, { locked: nextLocked }, true);
+          showToast(nextLocked ? 'Drawing locked' : 'Drawing unlocked');
+          return;
+        }
+        if (element.locked) {
+          return;
+        }
+      }
+
       updateElement(pageId, element.id, patch, true);
 
       if (isEditingThis) {
@@ -1923,10 +1984,13 @@ export default function App() {
 
       {hasDoc ? (
         <>
-          {selectedInfo && (
+          {(selectedInfo || tool === 'pen') && (
             <div className="inspector-host">
               <Inspector
-                element={selectedInfo.element}
+                element={selectedInfo?.element || null}
+                tool={tool}
+                penSettings={penSettings}
+                onPenSettingsChange={handlePenSettingsChange}
                 onChange={handleInspectorChange}
                 onTextFormat={handleTextFormat}
                 onToggleList={handleToggleList}
@@ -1993,6 +2057,8 @@ export default function App() {
                     onCommitHistory={commitCurrentHistory}
                     onAddTextAt={handleAddTextAt}
                     onAddCoverAt={handleAddCoverAt}
+                    onAddDrawing={handleAddDrawing}
+                    penSettings={penSettings}
                     onDropImage={handleDropImage}
                     onDropComplete={resetDragOverlay}
                     onRegisterPageRef={registerPageRef}

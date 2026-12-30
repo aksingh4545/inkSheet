@@ -13,6 +13,26 @@ import {
 
 const MAX_CANVAS_PIXELS = 12_000_000; // Cap per-page backing store (~48MB RGBA) to prevent memory hangs at high zoom
 
+function buildSmoothSvgPath(points) {
+  if (!Array.isArray(points) || points.length === 0) return '';
+  if (points.length === 1) {
+    const p = points[0];
+    return `M ${p.x.toFixed(2)} ${p.y.toFixed(2)} L ${(p.x + 0.01).toFixed(2)} ${p.y.toFixed(2)}`;
+  }
+  if (points.length === 2) {
+    return `M ${points[0].x.toFixed(2)} ${points[0].y.toFixed(2)} L ${points[1].x.toFixed(2)} ${points[1].y.toFixed(2)}`;
+  }
+  let d = `M ${points[0].x.toFixed(2)} ${points[0].y.toFixed(2)}`;
+  for (let i = 1; i < points.length - 1; i++) {
+    const midX = (points[i].x + points[i + 1].x) / 2;
+    const midY = (points[i].y + points[i + 1].y) / 2;
+    d += ` Q ${points[i].x.toFixed(2)} ${points[i].y.toFixed(2)} ${midX.toFixed(2)} ${midY.toFixed(2)}`;
+  }
+  const last = points[points.length - 1];
+  d += ` L ${last.x.toFixed(2)} ${last.y.toFixed(2)}`;
+  return d;
+}
+
 const SpacingControls = memo(function SpacingControls({
   spaceBefore,
   spaceAfter,
@@ -394,6 +414,8 @@ const PdfPage = memo(function PdfPage({
   onCommitHistory,
   onAddTextAt,
   onAddCoverAt,
+  onAddDrawing,
+  penSettings,
   onDropImage,
   onDropComplete,
   onRegisterPageRef,
@@ -423,6 +445,11 @@ const PdfPage = memo(function PdfPage({
   sizeRef.current = size;
   const onUpdateElementRef = useRef(onUpdateElement);
   onUpdateElementRef.current = onUpdateElement;
+  const penSettingsRef = useRef(penSettings);
+  penSettingsRef.current = penSettings;
+  const onAddDrawingRef = useRef(onAddDrawing);
+  onAddDrawingRef.current = onAddDrawing;
+  const livePathRef = useRef(null);
 
   // Reset cached page proxy when document or source page changes
   useEffect(() => {
@@ -673,7 +700,7 @@ const PdfPage = memo(function PdfPage({
         return;
       }
 
-      if (el.type === 'image') {
+      if (el.type === 'image' || el.type === 'drawing') {
         const keepAspect = !ev.shiftKey;
         let newX = origX;
         let newY = origY;
@@ -769,6 +796,7 @@ const PdfPage = memo(function PdfPage({
 
   const handleOverlayMouseDown = (e) => {
     if (e.button !== 0) return;
+    if (tool === 'pen') return; // Handled via onPointerDown for mouse/trackpad/stylus
     const rect = pageContainerRef.current.getBoundingClientRect();
     const x = (e.clientX - rect.left) / zoom;
     const y = (e.clientY - rect.top) / zoom;
@@ -787,6 +815,103 @@ const PdfPage = memo(function PdfPage({
 
     // Select tool on empty page area clears selection
     onSelectElement(null);
+  };
+
+  // Smooth freehand pen writing (mouse, trackpad, stylus, or touch)
+  const handleOverlayPointerDown = (e) => {
+    if (tool !== 'pen') return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const container = pageContainerRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const curZoom = zoomRef.current;
+    const curSize = sizeRef.current;
+    const curPen = penSettingsRef.current || { color: '#111111', strokeWidth: 2.5, opacity: 1 };
+
+    const toPagePt = (ev) => ({
+      x: Math.max(0, Math.min(curSize.width, (ev.clientX - rect.left) / curZoom)),
+      y: Math.max(0, Math.min(curSize.height, (ev.clientY - rect.top) / curZoom)),
+    });
+
+    const points = [toPagePt(e)];
+    const pathEl = livePathRef.current;
+    if (pathEl) {
+      pathEl.setAttribute('stroke', curPen.color || '#111111');
+      pathEl.setAttribute('stroke-width', String(curPen.strokeWidth || 2.5));
+      pathEl.setAttribute('stroke-opacity', String(curPen.opacity ?? 1));
+      pathEl.setAttribute('d', buildSmoothSvgPath(points));
+    }
+
+    let rafId = null;
+    const renderLive = () => {
+      rafId = null;
+      if (livePathRef.current) {
+        livePathRef.current.setAttribute('d', buildSmoothSvgPath(points));
+      }
+    };
+
+    const handleMove = (ev) => {
+      const next = toPagePt(ev);
+      const prev = points[points.length - 1];
+      const dx = next.x - prev.x;
+      const dy = next.y - prev.y;
+      if (dx * dx + dy * dy < 0.7) return;
+      points.push(next);
+      if (rafId == null) rafId = requestAnimationFrame(renderLive);
+    };
+
+    const finishStroke = () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', finishStroke);
+      window.removeEventListener('pointercancel', finishStroke);
+      if (rafId != null) cancelAnimationFrame(rafId);
+      if (livePathRef.current) livePathRef.current.setAttribute('d', '');
+
+      const sw = curPen.strokeWidth || 2.5;
+      const pad = Math.max(4, sw + 1);
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const p of points) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+      }
+
+      const x = Math.max(0, minX - pad);
+      const y = Math.max(0, minY - pad);
+      const width = Math.max(pad * 2, maxX + pad - x);
+      const height = Math.max(pad * 2, maxY + pad - y);
+      const relPoints = points.map((p) => ({
+        x: +(p.x - x).toFixed(2),
+        y: +(p.y - y).toFixed(2),
+      }));
+
+      onAddDrawingRef.current?.(pageId, {
+        x,
+        y,
+        width,
+        height,
+        viewBoxW: width,
+        viewBoxH: height,
+        points: relPoints,
+        color: curPen.color || '#111111',
+        strokeWidth: sw,
+        opacity: curPen.opacity ?? 1,
+        locked: false,
+        spaceBefore: 0,
+        spaceAfter: 0,
+      });
+    };
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', finishStroke);
+    window.addEventListener('pointercancel', finishStroke);
   };
 
   const handleDragOver = (e) => {
@@ -836,7 +961,11 @@ const PdfPage = memo(function PdfPage({
         style={{ width: '100%', height: '100%' }}
       />
 
-      <div className="pdf-overlay" onMouseDown={handleOverlayMouseDown}>
+      <div
+        className="pdf-overlay"
+        onMouseDown={handleOverlayMouseDown}
+        onPointerDown={handleOverlayPointerDown}
+      >
         {elements.map((el) => {
           const isSelected = el.id === selectedId;
           const pos = layout.byId[el.id] || {
@@ -953,6 +1082,72 @@ const PdfPage = memo(function PdfPage({
             );
           }
 
+          if (el.type === 'drawing') {
+            const isLocked = Boolean(el.locked);
+            const vbW = el.viewBoxW || el.width || 1;
+            const vbH = el.viewBoxH || el.height || 1;
+            return (
+              <div
+                key={el.id}
+                data-offset-y={pos.offsetY}
+                className={`canvas-item drawing-item ${isSelected ? 'selected' : ''} ${isLocked ? 'locked' : ''}`}
+                style={{
+                  left: el.x * zoom,
+                  top: pos.effectiveY * zoom,
+                  width: el.width * zoom,
+                  height: el.height * zoom,
+                }}
+                onMouseDown={(e) => {
+                  e.stopPropagation();
+                  onSelectElement(el.id);
+                  if (!isLocked) {
+                    startDrag(e, el);
+                  }
+                }}
+              >
+                <svg
+                  className="drawing-svg"
+                  viewBox={`0 0 ${vbW} ${vbH}`}
+                  preserveAspectRatio="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d={buildSmoothSvgPath(el.points)}
+                    fill="none"
+                    stroke={el.color || '#111111'}
+                    strokeWidth={el.strokeWidth || 2.5}
+                    strokeOpacity={el.opacity ?? 1}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                {isLocked && (
+                  <span
+                    className="image-lock-badge"
+                    aria-label="Locked drawing"
+                    title="Locked — click Unlock in toolbar to move, resize, or delete"
+                  >
+                    <Lock size={11} strokeWidth={2.2} />
+                  </span>
+                )}
+                {isSelected && !isLocked && (
+                  <>
+                    {['nw', 'ne', 'sw', 'se'].map((h) => (
+                      <div
+                        key={h}
+                        className={`resize-handle handle-${h}`}
+                        onMouseDown={(e) => {
+                          e.stopPropagation();
+                          startResize(e, el, h);
+                        }}
+                      />
+                    ))}
+                  </>
+                )}
+              </div>
+            );
+          }
+
           return (
             <TextItem
               key={el.id}
@@ -978,6 +1173,18 @@ const PdfPage = memo(function PdfPage({
             />
           );
         })}
+        <svg
+          className="pen-live-layer"
+          viewBox={`0 0 ${size.width} ${size.height}`}
+          aria-hidden="true"
+        >
+          <path
+            ref={livePathRef}
+            fill="none"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
       </div>
 
       <span className="page-pill-num">

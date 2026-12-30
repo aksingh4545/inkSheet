@@ -4,6 +4,7 @@ import {
   Type,
   ImagePlus,
   Eraser,
+  PenTool,
   Undo2,
   Redo2,
   FolderOpen,
@@ -21,6 +22,7 @@ import {
 const TOOLS = [
   { id: 'select', label: 'Select', key: 'V', icon: MousePointer2 },
   { id: 'text', label: 'Text', key: 'T', icon: Type },
+  { id: 'pen', label: 'Pen', key: 'P', icon: PenTool },
   { id: 'cover', label: 'Cover', key: 'C', icon: Eraser },
 ];
 

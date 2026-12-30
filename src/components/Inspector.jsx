@@ -23,6 +23,7 @@ import {
   Ban,
   List,
   ListOrdered,
+  PenTool,
 } from 'lucide-react';
 import { FONTS, FONT_GROUPS, getFontById } from '../fonts.js';
 import { clampSpace } from '../layoutUtils.js';
@@ -124,8 +125,18 @@ const COVER_COLORS = [
   { hex: '#363532', label: 'Charcoal' },
 ];
 
+const STROKE_PRESETS = [
+  { value: 1.5, dot: 5, label: 'Fine pen (1.5 pt)' },
+  { value: 2.5, dot: 8, label: 'Medium pen (2.5 pt)' },
+  { value: 4.5, dot: 11, label: 'Bold pen (4.5 pt)' },
+  { value: 8, dot: 15, label: 'Marker (8 pt)' },
+];
+
 const Inspector = memo(function Inspector({
   element,
+  tool = 'select',
+  penSettings = null,
+  onPenSettingsChange,
   onChange,
   onTextFormat,
   onToggleList,
@@ -160,7 +171,224 @@ const Inspector = memo(function Inspector({
     return () => window.removeEventListener('mousedown', handleClickOutside);
   }, [fontMenuOpen, highlightMenuOpen]);
 
+  // Active Pen Tool settings bar (shown while writing before/between strokes)
+  if (!element && tool === 'pen' && penSettings) {
+    const color = penSettings.color || '#111111';
+    const strokeWidth = penSettings.strokeWidth || 2.5;
+    const opacityPct = Math.round((penSettings.opacity ?? 1) * 100);
+    return (
+      <div className="inspector" role="toolbar" aria-label="Pen settings">
+        <span className="ins-label">
+          <PenTool size={13} />
+          Pen
+        </span>
+
+        <span className="ins-sep" />
+
+        <div className="swatch-row">
+          {INK_COLORS.map((c) => (
+            <button
+              key={c.hex}
+              type="button"
+              className={`swatch ${color.toLowerCase() === c.hex.toLowerCase() ? 'active' : ''}`}
+              style={{ backgroundColor: c.hex }}
+              onClick={() => onPenSettingsChange?.({ color: c.hex })}
+              title={c.label}
+              aria-label={c.label}
+            />
+          ))}
+          <label className="swatch swatch-custom" title="Custom pen color">
+            <input
+              type="color"
+              value={color}
+              onChange={(e) => onPenSettingsChange?.({ color: e.target.value })}
+            />
+          </label>
+        </div>
+
+        <span className="ins-sep" />
+
+        <div className="stroke-preset-group" role="group" aria-label="Pen thickness">
+          {STROKE_PRESETS.map((preset) => (
+            <button
+              key={preset.value}
+              type="button"
+              className={`stroke-btn ${Math.abs(strokeWidth - preset.value) < 0.25 ? 'active' : ''}`}
+              onClick={() => onPenSettingsChange?.({ strokeWidth: preset.value })}
+              title={preset.label}
+              aria-label={preset.label}
+            >
+              <span
+                className="stroke-dot"
+                style={{
+                  width: preset.dot,
+                  height: preset.dot,
+                  backgroundColor: color,
+                }}
+              />
+            </button>
+          ))}
+        </div>
+
+        <span className="ins-sep" />
+
+        <label className="opacity-control" title="Ink opacity">
+          <span className="opacity-label">Opacity</span>
+          <input
+            type="range"
+            min={15}
+            max={100}
+            step={5}
+            value={opacityPct}
+            onChange={(e) => onPenSettingsChange?.({ opacity: Number(e.target.value) / 100 })}
+          />
+          <span className="opacity-val">{opacityPct}%</span>
+        </label>
+      </div>
+    );
+  }
+
   if (!element) return null;
+
+  if (element.type === 'drawing') {
+    const color = element.color || '#111111';
+    const strokeWidth = element.strokeWidth || 2.5;
+    const opacityPct = Math.round((element.opacity ?? 1) * 100);
+    const isLocked = Boolean(element.locked);
+    return (
+      <div className="inspector" role="toolbar" aria-label="Drawing properties">
+        <span className="ins-label">
+          {isLocked ? <Lock size={13} /> : <PenTool size={13} />}
+          {isLocked ? 'Drawing (Locked)' : 'Drawing'}
+        </span>
+
+        <span className="ins-sep" />
+
+        <div className="swatch-row">
+          {INK_COLORS.map((c) => (
+            <button
+              key={c.hex}
+              type="button"
+              className={`swatch ${color.toLowerCase() === c.hex.toLowerCase() ? 'active' : ''}`}
+              style={{ backgroundColor: c.hex }}
+              onClick={() => onChange({ color: c.hex })}
+              disabled={isLocked}
+              title={c.label}
+              aria-label={c.label}
+            />
+          ))}
+          <label className={`swatch swatch-custom ${isLocked ? 'disabled' : ''}`} title="Custom ink color">
+            <input
+              type="color"
+              value={color}
+              disabled={isLocked}
+              onChange={(e) => onChange({ color: e.target.value })}
+            />
+          </label>
+        </div>
+
+        <span className="ins-sep" />
+
+        <div className="stroke-preset-group" role="group" aria-label="Stroke thickness">
+          {STROKE_PRESETS.map((preset) => (
+            <button
+              key={preset.value}
+              type="button"
+              className={`stroke-btn ${Math.abs(strokeWidth - preset.value) < 0.25 ? 'active' : ''}`}
+              onClick={() => onChange({ strokeWidth: preset.value })}
+              disabled={isLocked}
+              title={preset.label}
+              aria-label={preset.label}
+            >
+              <span
+                className="stroke-dot"
+                style={{
+                  width: preset.dot,
+                  height: preset.dot,
+                  backgroundColor: color,
+                }}
+              />
+            </button>
+          ))}
+        </div>
+
+        <span className="ins-sep" />
+
+        <label className={`opacity-control ${isLocked ? 'disabled' : ''}`} title="Ink opacity">
+          <span className="opacity-label">Opacity</span>
+          <input
+            type="range"
+            min={15}
+            max={100}
+            step={5}
+            value={opacityPct}
+            disabled={isLocked}
+            onChange={(e) => onChange({ opacity: Number(e.target.value) / 100 })}
+          />
+          <span className="opacity-val">{opacityPct}%</span>
+        </label>
+
+        <span className="ins-sep" />
+
+        <div className="ins-btn-pair">
+          <button
+            type="button"
+            className="ins-icon-btn"
+            onClick={() => onReorder('down')}
+            disabled={isLocked}
+            title="Send backward"
+            aria-label="Send backward"
+          >
+            <ArrowDown size={14} />
+          </button>
+          <button
+            type="button"
+            className="ins-icon-btn"
+            onClick={() => onReorder('up')}
+            disabled={isLocked}
+            title="Bring forward"
+            aria-label="Bring forward"
+          >
+            <ArrowUp size={14} />
+          </button>
+        </div>
+
+        <span className="ins-sep" />
+
+        <div className="ins-btn-pair">
+          <button
+            type="button"
+            className={`ins-icon-btn lock-toggle ${isLocked ? 'locked-active' : ''}`}
+            onClick={() => onChange({ locked: !isLocked })}
+            title={isLocked ? 'Unlock drawing' : 'Lock drawing'}
+            aria-label={isLocked ? 'Unlock drawing' : 'Lock drawing'}
+            aria-pressed={isLocked}
+          >
+            {isLocked ? <Lock size={14} /> : <Unlock size={14} />}
+          </button>
+          <button
+            type="button"
+            className="ins-icon-btn"
+            onClick={onDuplicate}
+            title="Duplicate (Ctrl+D)"
+            aria-label="Duplicate"
+          >
+            <Copy size={14} />
+          </button>
+          <button
+            type="button"
+            className="ins-icon-btn danger"
+            onClick={onDelete}
+            disabled={isLocked}
+            title={isLocked ? 'Unlock drawing to delete' : 'Delete (Del)'}
+            aria-label="Delete"
+          >
+            <Trash2 size={14} />
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (element.type === 'text') {
     const activeFont = getFontById(element.fontId);

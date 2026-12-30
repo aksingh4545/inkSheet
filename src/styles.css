@@ -1319,6 +1319,82 @@ button:disabled {
   cursor: crosshair;
 }
 
+.pdf-page.tool-pen .pdf-overlay {
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.pdf-page.tool-pen .drawing-item,
+.pdf-page.tool-pen .text-item,
+.pdf-page.tool-pen .image-item,
+.pdf-page.tool-pen .cover-item {
+  pointer-events: none;
+}
+
+.pen-live-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 20;
+}
+
+.drawing-item {
+  border-color: transparent;
+}
+
+.drawing-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* Pen stroke width presets in Inspector */
+.stroke-preset-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg-black);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.stroke-btn {
+  width: 28px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.stroke-btn:hover {
+  background: var(--surface-hover);
+}
+
+.stroke-btn.active {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.stroke-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.stroke-dot {
+  display: block;
+  border-radius: 999px;
+}
+
 .pdf-page.drag-over {
   outline: 2px dashed var(--text);
   outline-offset: 6px;
@@ -1452,19 +1528,22 @@ button:disabled {
 }
 
 .canvas-item.image-item.locked,
-.canvas-item.text-item.locked {
+.canvas-item.text-item.locked,
+.canvas-item.drawing-item.locked {
   cursor: default;
 }
 
 .canvas-item.image-item.locked:hover,
-.canvas-item.text-item.locked:hover {
+.canvas-item.text-item.locked:hover,
+.canvas-item.drawing-item.locked:hover {
   border-color: rgba(180, 120, 20, 0.55);
   border-style: dashed;
 }
 
 .canvas-item.image-item.locked.selected,
 .canvas-item.image-item.in-flow.locked.selected,
-.canvas-item.text-item.locked.selected {
+.canvas-item.text-item.locked.selected,
+.canvas-item.drawing-item.locked.selected {
   border-color: rgba(217, 149, 25, 0.85);
   border-style: dashed;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.65);
@@ -1492,7 +1571,9 @@ button:disabled {
 .canvas-item.image-item.locked:hover .image-lock-badge,
 .canvas-item.image-item.locked.selected .image-lock-badge,
 .canvas-item.text-item.locked:hover .image-lock-badge,
-.canvas-item.text-item.locked.selected .image-lock-badge {
+.canvas-item.text-item.locked.selected .image-lock-badge,
+.canvas-item.drawing-item.locked:hover .image-lock-badge,
+.canvas-item.drawing-item.locked.selected .image-lock-badge {
   opacity: 1;
 }
 
