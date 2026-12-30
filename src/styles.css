@@ -451,6 +451,8 @@ button:disabled {
   top: 64px;
   left: 50%;
   transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100vw - 24px);
   z-index: 35;
   pointer-events: none;
 }
@@ -782,7 +784,7 @@ button:disabled {
   border: 1px solid var(--border-strong);
   border-radius: 10px;
   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.75);
-  z-index: 65;
+  z-index: 80;
   white-space: nowrap;
 }
 
@@ -1278,15 +1280,12 @@ button:disabled {
   background: rgba(216, 110, 110, 0.16);
 }
 
-/* Allow Inspector to wrap gracefully on narrower viewports without clipping */
+/* Allow Inspector to wrap gracefully on narrower viewports without clipping dropdown menus */
 .inspector {
   max-width: calc(100vw - 24px);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.inspector::-webkit-scrollbar {
-  display: none;
+  flex-wrap: wrap;
+  justify-content: center;
+  overflow: visible;
 }
 
 /* Main scrollable black canvas */
@@ -1411,7 +1410,7 @@ button:disabled {
 }
 
 .pdf-textarea.has-rich-layer::selection {
-  background: rgba(59, 130, 246, 0.28);
+  background: rgba(59, 130, 246, 0.18);
   color: transparent;
 }
 
